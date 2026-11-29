@@ -98,4 +98,14 @@ describe("AutoCrop", () => {
     crossed.corners = [crossed.corners[0], crossed.corners[2], crossed.corners[1], crossed.corners[3]];
     expect(crop.propose(crossed, W, H)).toBeNull();
   });
+
+  it("adds width-scaled headroom above foreshortened side-angle boards", () => {
+    // 600x200 board: 0.15 * height = 30px, but 0.25 * width = 150px
+    expect(padBox({ x: 100, y: 200, width: 600, height: 200 })).toEqual({
+      x: 10,
+      y: 50,
+      width: 780,
+      height: 380,
+    });
+  });
 });

@@ -11,11 +11,10 @@ interface TrackerGame {
 }
 
 // A move to play. A greedy move is shown provisionally, until its reply confirms it, and a different move may still
-// replace it.
-export interface TrackerMove {
-  san: string,
-  greedy: boolean
-}
+// replace it — or `san: null` retracts it when belief drops back below the threshold.
+export type TrackerMove =
+  | { san: string, greedy: false }
+  | { san: string | null, greedy: true };
 
 export interface BayesianOptions {
   // Chance that the game moves on by one more move, per REFERENCE_INTERVAL. Like evidenceWeight, it is scaled to the
@@ -285,6 +284,9 @@ export class BayesianTracker {
         this.#shown = shown;
         return { san: shown, greedy: true };
       }
+    } else if (this.#shown !== null) {
+      this.#shown = null;
+      return { san: null, greedy: true };
     }
     return null;
   }

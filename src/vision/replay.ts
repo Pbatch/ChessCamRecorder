@@ -117,7 +117,7 @@ export interface PlayReplay {
 // game's last move is the user's, once for each game, and Lichess's moves change the game unless it already has them.
 export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplayOptions): PlayReplay => {
   const { color, truth, truthTimes, lead = DEFAULT_LEAD, start = 0, tail = DEFAULT_TAIL,
-    tracker = new PlayTracker() } = options;
+    tracker = new PlayTracker({ color }) } = options;
   // From the standard start, White plays the even plies
   const isUsers = (ply: number): boolean => ((ply % 2 === 0) ? "white" : "black") === color;
   let game: Game = newGame();

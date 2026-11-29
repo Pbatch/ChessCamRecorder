@@ -389,6 +389,35 @@ describe("createRecorder", () => {
     expect(orientations).toEqual([["a8", "h8", "h1", "a1"], ["a8", "h8", "h1", "a1"]]);
   });
 
+  it("advances playClock at video speed when playbackRate is above 1", async () => {
+    const fastVideo = { ...video, playbackRate: 4 } as unknown as HTMLVideoElement;
+    record({ video: fastVideo });
+    recorder.start();
+    // Tick at 16 wall-clock FPS (62.5ms per frame = 250ms of video at 4x)
+    const runFast = async (wallSeconds: number) => {
+      for (let elapsed = 0; elapsed < 1000 * wallSeconds; elapsed += 62.5) {
+        clock += 62.5;
+        onClock?.();
+        const due = [...frames.values()];
+        frames.clear();
+        for (const callback of due) callback(clock);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    };
+    board = START_FEN;
+    await runFast(0.5); // 2s of video
+    board = AFTER_E4;
+    await runFast(0.75); // 3s of video
+    board = AFTER_E4_E5;
+    await runFast(0.75); // 3s of video
+    expect(recorder.game).toMatchObject({ moves: "1. e4 e5", fen: AFTER_E4_E5, lastMove: "e7e5" });
+    // Timed in video time (~2s and ~5s), not wall-clock (~0.5s and ~1.25s)
+    expect(recorder.game.times[0]).toBeGreaterThanOrEqual(2000);
+    expect(recorder.game.times[0]).toBeLessThanOrEqual(3000);
+    expect(recorder.game.times[1]).toBeGreaterThanOrEqual(5000);
+    expect(recorder.game.times[1]).toBeLessThanOrEqual(6500);
+  });
+
   it("stops for good once destroyed", async () => {
     const updates = record();
     recorder.start();

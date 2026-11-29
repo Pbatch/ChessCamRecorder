@@ -29,7 +29,7 @@ const track = (fps: number, ...scenes: [string, number][]): Shown[] => {
       return;
     }
     // Moves shown before keep their times, up to the first that changed
-    const sans = [...board.history.map(({ san }) => san), move.san];
+    const sans = [...board.history.map(({ san }) => san), ...(move.san === null ? [] : [move.san])];
     const kept = sans.findIndex((san, k) => shown[k]?.san !== san);
     shown = sans.map((san, k) => (kept === -1 || k < kept) ? shown[k] : { san, time });
     if (!move.greedy) {
@@ -71,6 +71,10 @@ describe("BayesianTracker", () => {
   it("replaces a move that is put down and taken back", () => {
     // Evidence doesn't fade, so 3s of c4 takes about 4s back at the start to unwind
     expect(sans([START_FEN, 4], [AFTER_C4, 12], [START_FEN, 16], [AFTER_D4_D5, 20])).toEqual(["d4", "d5"]);
+  });
+
+  it("retracts a provisional move when the board returns to the start position", () => {
+    expect(sans([START_FEN, 4], [AFTER_C4, 12], [START_FEN, 20])).toEqual([]);
   });
 
   // Moves the tracker returns over frames of each FEN in turn, not playing any of them

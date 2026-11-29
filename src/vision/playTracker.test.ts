@@ -156,4 +156,43 @@ describe("PlayTracker", () => {
       expect(replies(60)).toBe(fromLichess.moves);
     });
   });
+
+  it("sends a move about as soon at 8 and 16 frames a second", () => {
+    for (const fps of [8, 16]) {
+      const moves = replay(videoProbs(fps, [START_FEN, 3], [AFTER_E4, 4]), fps, 0, new PlayTracker());
+      expect(moves.map(({ san }) => san)).toEqual(["e4"]);
+      expect(moves[0].time).toBeGreaterThan(3.5);
+      expect(moves[0].time).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it("ignores a duplicate timestamp without resetting the hold", () => {
+    const tracker = new PlayTracker();
+    let game = makeGame();
+    const start = oneHotState(START_FEN);
+    const after = oneHotState(AFTER_E4);
+    for (let i = 0; i < 4; i++) {
+      expect(tracker.update(start, 250 * i, game)).toBeNull();
+    }
+    let clock = 1000;
+    for (let i = 0; i < 12; i++) {
+      // Repeat the same timestamp mid-hold; resetting #leader/#since here would push completion past 12 frames
+      if (i === 9) expect(tracker.update(after, clock - 250, game)).toBeNull();
+      const move = tracker.update(after, clock, game);
+      if (move !== null) game = { ...game, ...makeUpdatePayload(move.board) };
+      clock += 250;
+    }
+    expect(game.moves).toBe("1. e4");
+  });
+
+  it("ignores moves on the opponent's turn when the user's color is set", () => {
+    const tracker = new PlayTracker({ color: "black" });
+    // White's turn: e4 appears on the board before Lichess sends it; must not be played
+    expect(run(tracker, makeGame(), [oneHotState(START_FEN), 1], [oneHotState(AFTER_E4), 4]).moves).toBe("");
+    // Once Lichess sends 1. e4, Black's turn begins and 1... e5 is detected normally
+    const board = new GameBoard(START_FEN);
+    board.playUci("e2e4");
+    const fromLichess: Game = { ...makeGame(), ...makeUpdatePayload(board, true) };
+    expect(run(tracker, fromLichess, [oneHotState(AFTER_E4), 1], [oneHotState(AFTER_E4_E5), 4]).moves).toBe("1. e4 e5");
+  });
 });

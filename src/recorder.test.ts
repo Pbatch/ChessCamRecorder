@@ -300,7 +300,7 @@ describe("createRecorder", () => {
     recorder.start();
     await run(0.25);
     // The whole frame, then the crop its fit proposes, read again
-    const crop = { x: 470, y: 270, width: 260, height: 260 };
+    const crop = { x: 470, y: 250, width: 260, height: 280 };
     expect(regions).toEqual([null, crop]);
     expect(rois).toEqual([crop]);
     await show([START_FEN, 2], [AFTER_E4, 3]);
@@ -334,7 +334,7 @@ describe("createRecorder", () => {
     record({ model: small, onRoi: (roi) => rois.push(roi) });
     recorder.start();
     await run(0.25);
-    const crop = { x: 470, y: 270, width: 260, height: 260 };
+    const crop = { x: 470, y: 250, width: 260, height: 280 };
     expect(regions).toEqual([null, crop]);
     expect(rois).toEqual([crop]);
     await show([START_FEN, 2], [AFTER_E4, 3]);

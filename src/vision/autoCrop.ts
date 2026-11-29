@@ -10,6 +10,8 @@ import { type BoardFit, boundingBox, goodFit, MIN_INLIERS, convex } from "./boar
 
 // Padding of the crop on every side, as a fraction of the board's box (30% in all), as the model was tested with
 export const PAD = 0.15;
+// Minimum padding above the board as a fraction of board width, so steep side-angle views keep far-rank piece tops in frame
+export const TOP_WIDTH_PAD = 0.25;
 // The crop moves when a board corner is this close to its edge, as a fraction of its size
 export const EDGE_GAP = 0.03;
 // or the board's centre has moved this far from where it was when the crop was set, in board widths
@@ -26,9 +28,15 @@ export const LOST_MS = 3000;
 // proposed, the board was found on every YunkerChess and ChessFlow test video, and 2.4% more frames were read.
 export const PROPOSE_SIGMA = 1.5;
 
-export const padBox = (box: Roi, pad: number = PAD): Roi =>
-  ({ x: box.x - pad * box.width, y: box.y - pad * box.height, width: (1 + 2 * pad) * box.width,
-    height: (1 + 2 * pad) * box.height });
+export const padBox = (box: Roi, pad: number = PAD, topWidthPad: number = TOP_WIDTH_PAD): Roi => {
+  const padTop = Math.max(pad * box.height, topWidthPad * box.width);
+  return {
+    x: box.x - pad * box.width,
+    y: box.y - padTop,
+    width: (1 + 2 * pad) * box.width,
+    height: box.height + padTop + pad * box.height,
+  };
+};
 
 const plausible = (box: Roi, width: number, height: number): boolean =>
   [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width >= 32 && box.height >= 32

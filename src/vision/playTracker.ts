@@ -2,6 +2,7 @@ import type { Position } from "../rules/position.js";
 import { GameBoard, makeBoard } from "../chess/board.js";
 import { getMovesPairs } from "../chess/moves.js";
 import { EMPTY, NUM_LABELS, pieceToLabel } from "../constants.js";
+import type { Color } from "../rules/board.js";
 import type { TrackedGame } from "../types.js";
 import type { BeamMove, MoveTracker } from "./beamTracker.js";
 import {
@@ -46,7 +47,10 @@ export interface PlayOptions extends Pick<BayesianOptions, "moveChance" | "tempe
   // Seconds over which each square learns what the model reads it as, for each piece on it, from frames whose
   // position the tracker is sure of, so a misread that lasts (a piece read on a square next to it) counts as no
   // evidence for a move. 0 learns nothing.
-  misreadTime: number
+  misreadTime: number,
+  // The side the user plays, or null to read whichever side is to move. When set, frames on the opponent's turn
+  // still learn misreads but never trigger a move.
+  color: Color | null
 }
 
 // Set by replaying 58 YunkerChess games the model was never trained on, as each side, in play mode (ChessCam's
@@ -73,7 +77,7 @@ export interface PlayOptions extends Pick<BayesianOptions, "moveChance" | "tempe
 export const DEFAULT_PLAY_OPTIONS: PlayOptions = {
   moveChance: DEFAULT_BAYESIAN_OPTIONS.moveChance, temperature: DEFAULT_BAYESIAN_OPTIONS.temperature,
   floor: DEFAULT_BAYESIAN_OPTIONS.floor, evidenceWeight: 0.4, backChance: 0.003, minEvidence: 1.6, hold: 1,
-  misreadTime: 60
+  misreadTime: 60, color: null
 };
 
 // How sure of a position the tracker must be to learn the model's misreads from a frame
@@ -119,9 +123,17 @@ export class PlayTracker implements MoveTracker {
   #since = 0;
   // Whether the user's move has been shown, after which nothing more is until the game changes
   #done = false;
+  // The side the user plays (null reads either side), and whose turn it is in the tracked position
+  #color: Color | null;
+  #turn: Color = "white";
 
   constructor(options: Partial<PlayOptions> = {}) {
     this.#options = { ...DEFAULT_PLAY_OPTIONS, ...options };
+    this.#color = this.#options.color;
+  }
+
+  setColor(color: Color | null) {
+    this.#color = color;
   }
 
   // `update` is a 64x13 state in square order for one frame, `now` its time in ms, and `game` the game as it is now.
@@ -134,14 +146,18 @@ export class PlayTracker implements MoveTracker {
       : Math.min(Math.max(now - this.#lastTime, 0), MAX_INTERVAL);
     this.#lastTime = now;
     const n = this.#moves.length;
-    const { temperature, floor } = this.#options;
-    const logs = this.#logs;
-    frameLogs(update, temperature, floor, logs);
-    if (this.#done || n === 0) {
-      if (this.#done) this.#learn(update, this.#doneLabels, interval);
+    const waiting = this.#done || (this.#color !== null && this.#turn !== this.#color);
+    if (waiting || n === 0) {
+      if (waiting) this.#learn(update, this.#done ? this.#doneLabels : this.#root, interval);
       return null;
     }
     const steps = interval / REFERENCE_INTERVAL;
+    if (steps === 0) {
+      return null;
+    }
+    const { temperature, floor } = this.#options;
+    const logs = this.#logs;
+    frameLogs(update, temperature, floor, logs);
     const scaled = (chance: number) => 1 - (1 - chance) ** steps;
     const forward = scaled(this.#options.moveChance);
     const back = scaled(this.#options.backChance);
@@ -207,8 +223,12 @@ export class PlayTracker implements MoveTracker {
       this.#learn(update, labels, interval);
     }
 
-    // The move to show, once its group has stayed above the threshold for the hold
-    const threshold = 1 - back * Math.exp(-this.#options.minEvidence);
+    // The move to show, once its group has stayed above the threshold for the hold. Scaled to the frame's interval:
+    // steady-state caught-up share decays by r = exp(-minEvidence * steps) per frame (geometric sum back * r / (1 - r)),
+    // matched to `1 - back * exp(-minEvidence)` at steps = 1.
+    const minEvidence = this.#options.minEvidence;
+    const threshold = (minEvidence === 0) ? 1 - back
+      : 1 - back * Math.exp(-minEvidence * steps) * (1 - Math.exp(-minEvidence)) / (1 - Math.exp(-minEvidence * steps));
     let best = 0;
     for (let g = 1; g < groups.length; g++) {
       if (groups[g] > groups[best]) best = g;
@@ -245,6 +265,7 @@ export class PlayTracker implements MoveTracker {
     this.#known = game.moves;
     this.#start = game.start;
     const position = board.position;
+    this.#turn = position.turn;
     this.#root = labelsOf(position);
     this.#behind = game.fromOpponent ? this.#behindState(board) : null;
     this.#moves = [];

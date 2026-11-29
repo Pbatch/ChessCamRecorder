@@ -65,7 +65,8 @@ describe("BeamTracker", () => {
     const state = run(start(), [START_FEN, 2], [AFTER_E4, 2], [AFTER_E4_E5, 3]);
     state.clock += 60000;
     run(state, [START_FEN, 3]);
-    expect(state.game.moves).toBe("1. e4 e5");
+    // Confirmed 1. e4 stays, while provisional 1...e5 is retracted until the position returns
+    expect(state.game.moves).toBe("1. e4");
     expect(run(state, [AFTER_E4_E5, 2], [AFTER_E4_E5_NF3, 3]).game.moves).toBe("1. e4 e5 2. Nf3");
   });
 });

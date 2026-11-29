@@ -2,6 +2,7 @@ import { makeBoard } from "./chess/board.js";
 import { START_FEN } from "./constants.js";
 import { type RecorderError, toRecorderError } from "./errors.js";
 import { keptTimes, makePgn, makeUpdatePayload, newGame, updateTimes } from "./game.js";
+import type { Color } from "./rules/board.js";
 import type { CornerName, Game, Roi } from "./types.js";
 import { BeamTracker, type MoveTracker } from "./vision/beamTracker.js";
 import { PlayTracker } from "./vision/playTracker.js";
@@ -32,6 +33,8 @@ export interface RecorderOptions {
   // the recorder reads the user's next move once the board shows it. By default every move is read, as soon as it's
   // seen, and may be corrected a few seconds later (see onUpdate).
   play?: boolean,
+  // The side the user plays in play mode, or null to read whichever side is to move
+  color?: Color | null,
   // Detections a second at normal playback speed
   maxFps?: number,
   // The game, whenever the moves change. A later update may take back or replace recent moves, as the tracker corrects
@@ -68,6 +71,8 @@ export interface Recorder {
   // The board's region, or null to have the recorder find the board itself
   setRoi: (roi: Roi | null) => void,
   setVideo: (video: HTMLVideoElement) => void,
+  // The side the user plays in play mode, or null to read whichever side is to move
+  setColor: (color: Color | null) => void,
   // Changes the game other than by the board; the tracker starts again from it, with its moves taken as final
   setGame: (change: GameChange) => void,
   // Starts a new game, and the tracker afresh, even if the game had no moves
@@ -113,11 +118,12 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   const { model, timed = true, play = false, maxFps = DEFAULT_MAX_FPS } = options;
   let video: HTMLVideoElement = options.video;
   let roi: Roi | null = options.roi ?? null;
+  let color: Color | null = options.color ?? null;
   let game: Game = newGame(options.start ?? START_FEN);
 
   // Follows several ways the game may have gone, so a move can still be corrected a few seconds on. In play mode, it
   // shows the user's move once it is certain, and the board may be behind the opponent's.
-  const makeTracker = (): MoveTracker => play ? new PlayTracker() : new BeamTracker();
+  const makeTracker = (): MoveTracker => play ? new PlayTracker({ color }) : new BeamTracker();
   let tracker = makeTracker();
   // The crop the recorder keeps itself, with no region given
   const autoCrop = new AutoCrop();
@@ -292,7 +298,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
           recordStart = playClock;
         }
       } else {
-        playClock += now - (lastTick ?? now);
+        playClock += (now - (lastTick ?? now)) * (video.playbackRate || 1);
         lastTick = now;
       }
       // The tracker keeps its ways the game may have gone over a pause. It starts again only when the game is
@@ -340,6 +346,12 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
         resetAutoCrop();
       }
       video = next;
+    },
+    setColor: (next) => {
+      color = next;
+      if (tracker instanceof PlayTracker) {
+        tracker.setColor(next);
+      }
     },
     setGame: (change) => {
       const start: string = change.start ?? game.start;

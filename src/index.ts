@@ -10,6 +10,10 @@ export {
 // The move tracking, for scoring it on recorded games with other settings
 export { type BeamMove, type BeamOptions, BeamTracker, type MoveTracker } from "./vision/beamTracker.js";
 export { DEFAULT_PLAY_OPTIONS, type PlayOptions, PlayTracker } from "./vision/playTracker.js";
+export {
+  DEFAULT_NEURAL_PLAY_OPTIONS, type NeuralPlayOptions, NeuralPlayTracker
+} from "./vision/neuralPlayTracker.js";
+export { NEURAL_PLAY_WEIGHTS, type SymmetricWeights } from "./vision/neuralPlayWeights.js";
 export type { BayesianOptions } from "./vision/bayesianTracker.js";
 export { videoReady } from "./vision/video.js";
 export { RecorderError, type RecorderErrorCode } from "./errors.js";

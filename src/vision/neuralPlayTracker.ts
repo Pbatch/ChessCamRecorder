@@ -242,11 +242,17 @@ export class NeuralPlayTracker implements MoveTracker {
       this.#restart(game);
     }
 
-    const dt =
-      this.#lastTimeMs === null ? 0.0 : Math.min(Math.max((now - this.#lastTimeMs) / 1000.0, 0.0), 2.0);
-    this.#lastTimeMs = now;
-
-    this.#stepCells(update, dt);
+    if (this.#lastTimeMs === null) {
+      // Warm up per-(square, class) GRU from zero to the initial board's resting state
+      for (let i = 0; i < 16; i++) {
+        this.#stepCells(update, 0.25);
+      }
+      this.#lastTimeMs = now;
+    } else {
+      const dt = Math.min(Math.max((now - this.#lastTimeMs) / 1000.0, 0.0), 2.0);
+      this.#lastTimeMs = now;
+      this.#stepCells(update, dt);
+    }
 
     const waiting = this.#done || (this.#color !== null && this.#turn !== this.#color);
     const cCount = this.#candidates.length;

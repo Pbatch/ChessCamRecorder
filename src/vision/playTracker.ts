@@ -36,6 +36,7 @@ import {
 // Promotions to each piece are weighed as one move, as the model often can't tell the new pieces apart, and the
 // piece with the largest share is shown (the queen, on a tie), as in BayesianTracker.
 
+/** @deprecated Use NeuralPlayOptions instead. */
 export interface PlayOptions extends Pick<BayesianOptions, "moveChance" | "temperature" | "floor" | "evidenceWeight"> {
   // Chance that a state moves back, per REFERENCE_INTERVAL: a move to caught up, or caught up to behind
   backChance: number,
@@ -74,6 +75,7 @@ export interface PlayOptions extends Pick<BayesianOptions, "moveChance" | "tempe
 // A frame read turned round (BayesianTracker's flipChance), a move straight from behind for the user copying the
 // opponent's move and playing theirs between two frames, and starting with behind at 0.1 or 0.9 instead of 0.5 made
 // no difference on the benchmark games, so are left out.
+/** @deprecated Use DEFAULT_NEURAL_PLAY_OPTIONS instead. */
 export const DEFAULT_PLAY_OPTIONS: PlayOptions = {
   moveChance: DEFAULT_BAYESIAN_OPTIONS.moveChance, temperature: DEFAULT_BAYESIAN_OPTIONS.temperature,
   floor: DEFAULT_BAYESIAN_OPTIONS.floor, evidenceWeight: 0.4, backChance: 0.003, minEvidence: 1.6, hold: 1,
@@ -96,6 +98,7 @@ interface Move extends State {
   group: number
 }
 
+/** @deprecated Use NeuralPlayTracker instead. */
 export class PlayTracker implements MoveTracker {
   readonly #options: PlayOptions;
   // The game this tracker looks on from, as the app's game had it; null until the first frame

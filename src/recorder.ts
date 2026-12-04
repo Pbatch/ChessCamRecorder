@@ -5,7 +5,7 @@ import { keptTimes, makePgn, makeUpdatePayload, newGame, updateTimes } from "./g
 import type { Color } from "./rules/board.js";
 import type { CornerName, Game, Roi } from "./types.js";
 import { BeamTracker, type MoveTracker } from "./vision/beamTracker.js";
-import { NeuralPlayTracker } from "./vision/neuralPlayTracker.js";
+import { PlayTracker } from "./vision/playTracker.js";
 import { type Detection, getOrientation, type Model } from "./vision/model.js";
 import { AutoCrop } from "./vision/autoCrop.js";
 import { boardDirection, goodFit } from "./vision/board.js";
@@ -123,7 +123,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
 
   // Follows several ways the game may have gone, so a move can still be corrected a few seconds on. In play mode, it
   // shows the user's move once it is certain, and the board may be behind the opponent's.
-  const makeTracker = (): MoveTracker => play ? new NeuralPlayTracker({ color }) : new BeamTracker();
+  const makeTracker = (): MoveTracker => play ? new PlayTracker({ color }) : new BeamTracker();
   let tracker = makeTracker();
   // The crop the recorder keeps itself, with no region given
   const autoCrop = new AutoCrop();
@@ -349,7 +349,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     },
     setColor: (next) => {
       color = next;
-      if (tracker instanceof NeuralPlayTracker) {
+      if (tracker instanceof PlayTracker) {
         tracker.setColor(next);
       }
     },

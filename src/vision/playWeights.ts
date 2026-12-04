@@ -5,7 +5,7 @@ export interface ExportedTensor {
   readonly data_b64: string;
 }
 
-export interface SymmetricWeights {
+export interface PlayWeights {
   readonly format: string;
   readonly use_dt: boolean;
   readonly default_tau: number;
@@ -14,7 +14,7 @@ export interface SymmetricWeights {
   readonly tensors: Readonly<Record<string, ExportedTensor>>;
 }
 
-export const NEURAL_PLAY_WEIGHTS: SymmetricWeights = {
+export const PLAY_WEIGHTS: PlayWeights = {
   "format": "symmetric_square_scorer_v1",
   "use_dt": true,
   "default_tau": 0.95,

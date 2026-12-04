@@ -1,7 +1,7 @@
 import { GameBoard, makeBoard } from "../chess/board.js";
 import { toUpdate } from "./model.js";
 import { BeamTracker, type MoveTracker } from "./beamTracker.js";
-import { NeuralPlayTracker } from "./neuralPlayTracker.js";
+import { PlayTracker } from "./playTracker.js";
 import type { Game } from "../types.js";
 import type { Color } from "../rules/board.js";
 import { START_FEN } from "../constants.js";
@@ -83,7 +83,7 @@ export interface PlayReplayOptions {
   lead?: number,
   // When to start, in seconds of video, as in replay
   start?: number,
-  // A NeuralPlayTracker by default
+  // A PlayTracker by default
   tracker?: MoveTracker,
   // Seconds replayed after the last true move (see DEFAULT_TAIL)
   tail?: number
@@ -117,7 +117,7 @@ export interface PlayReplay {
 // game's last move is the user's, once for each game, and Lichess's moves change the game unless it already has them.
 export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplayOptions): PlayReplay => {
   const { color, truth, truthTimes, lead = DEFAULT_LEAD, start = 0, tail = DEFAULT_TAIL,
-    tracker = new NeuralPlayTracker({ color }) } = options;
+    tracker = new PlayTracker({ color }) } = options;
   // From the standard start, White plays the even plies
   const isUsers = (ply: number): boolean => ((ply % 2 === 0) ? "white" : "black") === color;
   let game: Game = newGame();

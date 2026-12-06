@@ -11,8 +11,8 @@ export const makeGame = (moves: string = "", start: string = START_FEN): Game =>
   times: []
 });
 
-// How sure the fake model is of each square. Like the real model, never certain: a certain frame is only held back by
-// the tracker's floor, so at a high temperature it would count for far more than any real frame.
+// How sure the fake model is of each square. Like the real model, never certain: a certain frame would otherwise hit
+// the numerical log floor and count for far more than any real frame.
 const SURE = 0.999;
 const UNSURE = (1 - SURE) / (NUM_LABELS - 1);
 

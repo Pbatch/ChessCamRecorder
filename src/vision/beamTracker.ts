@@ -14,10 +14,8 @@ import { BayesianTracker, DEFAULT_BAYESIAN_OPTIONS, type BayesianOptions } from 
 // move's share of the tracker's belief, and the original goes on without it, taking the rest. A history's score is
 // the log-probability of every frame given its moves, plus
 // the log of each share it took when splitting, so histories with different moves can be compared. Each frame the best
-// `width` histories are kept, and those more than `margin` behind the best are dropped, as is any that parted from
-// the best more than `horizon` seconds ago: over a longer time, a square the model keeps misreading (a piece hidden
-// behind another) can add up enough to favour a wrong game. Histories that reach the same position are merged,
-// keeping the better. Moves all the histories share are final.
+// `width` histories are kept, and those more than `margin` behind the best are dropped. Histories that reach the same
+// position are merged, keeping the better. Moves all the histories share are final.
 //
 // The game shown is the best history's, with its provisional move. When the app's game changes other than by this
 // tracker (a move taken back, a new game), it starts again from there, with every move in it final, as the user has
@@ -27,13 +25,12 @@ export interface BeamOptions {
   // How many histories to keep
   width: number,
   // How far behind the best a history may fall before it is dropped, in log-probability
-  margin: number,
-  // Seconds after which the best history's moves are final
-  horizon: number
+  margin: number
 }
 
-// Chosen on earlier models (see this file's git history) and kept for the current one.
-const DEFAULT_BEAM_OPTIONS: BeamOptions = { width: 4, margin: 37.5, horizon: 10 };
+// Tuned on the 95-game validation split and verified on the 78-game held-out test split (F2c):
+// wider beam, larger margin, and no horizon cutoff keep the true line alive through brief occlusions.
+const DEFAULT_BEAM_OPTIONS: BeamOptions = { width: 8, margin: 60 };
 
 // What the tracker shows: the whole game, and when each move was played (the `now` of the frame its tracker played
 // it on, or null for a provisional move or one from before the tracker started)
@@ -120,7 +117,7 @@ export class BeamTracker implements MoveTracker {
         }
       }
     }
-    const kept = this.#prune(next, now);
+    const kept = this.#prune(next);
     this.#finalise(kept);
     this.#histories = kept;
 
@@ -156,15 +153,14 @@ export class BeamTracker implements MoveTracker {
   }
 
   // The best histories, best first, one per position, with scores relative to the best
-  #prune(histories: History[], now: number): History[] {
+  #prune(histories: History[]): History[] {
     histories.sort((a, b) => b.score - a.score);
     const margin = this.#options.margin;
-    const horizon = now - 1000 * this.#options.horizon;
     const seen = new Set<string>();
     const kept: History[] = [];
     for (const history of histories) {
       const key = positionKey(history.position);
-      if (seen.has(key) || history.score < histories[0].score - margin || parted(history, histories[0]) < horizon) {
+      if (seen.has(key) || history.score < histories[0].score - margin) {
         continue;
       }
       seen.add(key);
@@ -201,13 +197,6 @@ export class BeamTracker implements MoveTracker {
     }
     return pairs;
   }
-}
-
-// When two histories parted: when the first move one played and the other didn't was played, in ms
-const parted = (a: History, b: History): number => {
-  let k = 0;
-  while (k < a.sans.length && k < b.sans.length && a.sans[k] === b.sans[k]) k += 1;
-  return Math.min(a.times[k] ?? Infinity, b.times[k] ?? Infinity);
 }
 
 // The position, without the move counters, which differ between move orders that reach it

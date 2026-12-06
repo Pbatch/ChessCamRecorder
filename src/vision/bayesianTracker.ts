@@ -17,17 +17,9 @@ export type TrackerMove =
   | { san: string | null, greedy: true };
 
 export interface BayesianOptions {
-  // Chance that the game moves on by one more move, per REFERENCE_INTERVAL. Like evidenceWeight, it is scaled to the
-  // time between frames, so the tracker behaves the same however many frames a second the device manages.
+  // Chance that the game moves on by one more move, per REFERENCE_INTERVAL. Scaled to the time between frames, so the
+  // tracker behaves the same however many frames a second the device manages.
   moveChance: number,
-  // Temperature for the model's probabilities: each square's become softmax(log p / temperature), as the model is
-  // overconfident
-  temperature: number,
-  // Share of each square's probability spread evenly over all labels, so a hand over one square can't rule out a move
-  floor: number,
-  // Power each frame's evidence is raised to, per REFERENCE_INTERVAL: below 1 at 4 frames a second, as consecutive
-  // frames are not independent. A frame twice as far from the last counts twice as much.
-  evidenceWeight: number,
   // How sure the tracker must be of a move before showing it, and of a move with a reply before playing it for good.
   // Above 0.5, so only one move can pass it at a time.
   threshold: number,
@@ -38,19 +30,13 @@ export interface BayesianOptions {
   flipChance: number
 }
 
-// Set for chessq-chesscam-mnv4m-320-v1, and kept for v2, the current model, by replaying 42 recorded blitz games with the beam
-// (dev/replay.mjs), with edits to fix capped at 10 a game. Temperature 3.0 and evidenceWeight 2.5 need 10 edits (10
-// uncapped; 39 of 42 games perfect). Temperatures 2.5 to 4.0 did as well with weights about 0.83 times the
-// temperature, and no setting of temperatures 2.0 to 4.0 and weights 0.4 to 0.83 times the temperature did better;
-// at 3.0, weights 1.8 and 3.0 needed 13 and 20. floor, moveChance, threshold and flipChance keep the values earlier
-// tuning gave them (see this file's git history), as they barely change the result. The model manages about 10
-// frames a second on a Pixel 7a's CPU, above the app's cap of 4.
+// Calibration temperature is baked into the model weights (ChessCamResearch scripts/calibrate_temperature.py), so
+// plain Bayes' rule (no tracker-side temperature, floor, or evidenceWeight) beats the earlier hand-tuned settings.
 export const DEFAULT_BAYESIAN_OPTIONS: BayesianOptions = {
-  moveChance: 0.01, temperature: 3.0, floor: 0.05, evidenceWeight: 2.5, threshold: 0.95,
-  flipChance: 0.05
+  moveChance: 0.01, threshold: 0.95, flipChance: 0.05
 };
 
-// The time between frames, in ms, that moveChance and evidenceWeight are given for: the app's 4 frames a second
+// The time between frames, in ms, that moveChance and frame evidence are given for: the app's 4 frames a second
 export const REFERENCE_INTERVAL = 250;
 // The most a frame counts for, in ms, so one frame after a stall can't carry seconds of evidence
 export const MAX_INTERVAL = 1000;
@@ -109,7 +95,7 @@ export class BayesianTracker {
   // When the last frame came, in ms
   #lastTime: number | null = null;
   // How well the last frame fitted the game so far: its log-probability given the position, with every way the game
-  // may have gone on weighed by its share, scaled by evidenceWeight. Unlike the evidence, which is against the
+  // may have gone on weighed by its share, scaled by the frame interval. Unlike the evidence, which is against the
   // position not changing, it can be compared between trackers following different games (beamTracker.ts).
   #frameLogLikelihood = 0;
 
@@ -179,11 +165,10 @@ export class BayesianTracker {
     }
     const hypotheses = this.#hypotheses;
     const n = hypotheses.length;
-    const { temperature, floor, threshold, flipChance } = this.#options;
+    const { threshold, flipChance } = this.#options;
     // The settings for the time since the last frame
     const steps = interval / REFERENCE_INTERVAL;
     const moveChance = (steps === 1) ? this.#options.moveChance : 1 - (1 - this.#options.moveChance) ** steps;
-    const evidenceWeight = this.#options.evidenceWeight * steps;
     const belief = this.#belief;
 
     // A little of each way's share moves on to the next move
@@ -199,10 +184,9 @@ export class BayesianTracker {
     }
     let none = this.#none * (1 - moveChance);
 
-    // Each way weighed by how well it explains the frame, against the position not changing. Each square's
-    // probabilities are softened by the temperature, then mixed with the floor.
+    // Each way weighed by how well it explains the frame, against the position not changing.
     const logs = this.#logs;
-    frameLogs(update, temperature, floor, logs);
+    frameLogs(update, logs);
     // How well the position not changing explains the frame as read, and turned round (square s read as 63 - s)
     const root = this.#root;
     let upright = 0;
@@ -214,7 +198,7 @@ export class BayesianTracker {
     const uprightPrior = Math.log(1 - flipChance);
     const turnedPrior = Math.log(flipChance);
     const unchanged = (flipChance > 0) ? mix(uprightPrior + upright, turnedPrior + turned) : upright;
-    this.#frameLogLikelihood = evidenceWeight * unchanged;
+    this.#frameLogLikelihood = steps * unchanged;
     if (n === 0) {
       // No legal moves: the game is over
       return null;
@@ -233,7 +217,7 @@ export class BayesianTracker {
       if (flipChance > 0) {
         sum = mix(uprightPrior + upright + sum, turnedPrior + turned + turnedSum) - unchanged;
       }
-      evidence[i] = evidenceWeight * sum;
+      evidence[i] = steps * sum;
       if (evidence[i] > top) top = evidence[i];
     }
     let total = none * Math.exp(-top);
@@ -383,18 +367,15 @@ export class BayesianTracker {
   }
 }
 
-// Each square's log-probability of each label in one frame (`update`, 64x13 in square order), into `logs`: softened by
-// the temperature, then mixed with the floor (see BayesianOptions)
-export const frameLogs = (update: number[][], temperature: number, floor: number, logs: Float64Array) => {
+// Minimum probability before taking log, for numerical safety (model calibration is baked into its weights)
+const LOG_FLOOR = 1e-6;
+
+// Each square's log-probability of each label in one frame (`update`, 64x13 in square order), into `logs`
+export const frameLogs = (update: number[][], logs: Float64Array) => {
   for (let square = 0; square < 64; square++) {
     const row = square * NUM_LABELS;
-    let sum = 0;
     for (let label = 0; label < NUM_LABELS; label++) {
-      logs[row + label] = Math.max(update[square][label], 1e-30) ** (1 / temperature);
-      sum += logs[row + label];
-    }
-    for (let label = 0; label < NUM_LABELS; label++) {
-      logs[row + label] = Math.log((1 - floor) * logs[row + label] / sum + floor / NUM_LABELS);
+      logs[row + label] = Math.log(Math.max(update[square][label], LOG_FLOOR));
     }
   }
 }

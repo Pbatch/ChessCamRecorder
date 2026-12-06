@@ -12,7 +12,7 @@ import { BayesianTracker, DEFAULT_BAYESIAN_OPTIONS, type BayesianOptions } from 
 // Each history is a list of moves since the moves that are final, and a BayesianTracker looking on from the position
 // after them. Where a tracker would play a move for good, the history splits in two: a copy plays it, taking that
 // move's share of the tracker's belief, and the original goes on without it, taking the rest. A history's score is
-// the log-probability of every frame given its moves (scaled by evidenceWeight, as the tracker's evidence is), plus
+// the log-probability of every frame given its moves, plus
 // the log of each share it took when splitting, so histories with different moves can be compared. Each frame the best
 // `width` histories are kept, and those more than `margin` behind the best are dropped, as is any that parted from
 // the best more than `horizon` seconds ago: over a longer time, a square the model keeps misreading (a piece hidden
@@ -26,15 +26,13 @@ import { BayesianTracker, DEFAULT_BAYESIAN_OPTIONS, type BayesianOptions } from 
 export interface BeamOptions {
   // How many histories to keep
   width: number,
-  // How far behind the best a history may fall before it is dropped, in log-probability per unit of evidenceWeight,
-  // as the scores scale with it
+  // How far behind the best a history may fall before it is dropped, in log-probability
   margin: number,
   // Seconds after which the best history's moves are final
   horizon: number
 }
 
-// Chosen on earlier models (see this file's git history) and kept for the current one, whose tracker settings were
-// tuned with them. The margin is 37.5 per unit of evidenceWeight.
+// Chosen on earlier models (see this file's git history) and kept for the current one.
 const DEFAULT_BEAM_OPTIONS: BeamOptions = { width: 4, margin: 37.5, horizon: 10 };
 
 // What the tracker shows: the whole game, and when each move was played (the `now` of the frame its tracker played
@@ -160,7 +158,7 @@ export class BeamTracker implements MoveTracker {
   // The best histories, best first, one per position, with scores relative to the best
   #prune(histories: History[], now: number): History[] {
     histories.sort((a, b) => b.score - a.score);
-    const margin = this.#options.margin * this.#trackerOptions.evidenceWeight;
+    const margin = this.#options.margin;
     const horizon = now - 1000 * this.#options.horizon;
     const seen = new Set<string>();
     const kept: History[] = [];

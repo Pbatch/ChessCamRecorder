@@ -12,9 +12,10 @@ interface PieceModelOutputs {
   positions: Float32Array | null
 }
 
-// The loaded model, in a CPU worker. A null video gives blank pixels, for the warm-up.
+// The loaded model, in a CPU worker.
 interface PieceModel {
-  run: (video: HTMLVideoElement | null, roi: Roi | null) => Promise<PieceModelOutputs>,
+  run: (video: HTMLVideoElement, roi: Roi | null) => Promise<PieceModelOutputs>,
+  locates: boolean,
   delete: () => void
 }
 
@@ -32,8 +33,6 @@ export const LITERT_VERSION: string = "2.6.0";
 export const DEFAULT_WASM_URL: string = `https://cdn.jsdelivr.net/npm/@litertjs/core@${LITERT_VERSION}/wasm/`;
 
 let canvas: OffscreenCanvas | null = null;
-
-const blankPixels = (): Uint8Array<ArrayBuffer> => new Uint8Array(MODEL_SIZE * MODEL_SIZE * 4);
 
 // Output order is up to the converter, so they are told apart by size
 const toOutputs = (arrays: Float32Array[]): PieceModelOutputs => {
@@ -90,19 +89,22 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
     });
   }
 
+  let warmup: Float32Array[];
   try {
     // The worker's URL is not the page's, so the URLs are made absolute
-    await send({ type: "load", wasmUrl: new URL(wasmUrl, document.baseURI).href,
+    warmup = await send({ type: "load", wasmUrl: new URL(wasmUrl, document.baseURI).href,
       modelUrl: new URL(modelUrl, document.baseURI).href });
   } catch (error) {
     stop(error as Error);
     throw error;
   }
+  const locates: boolean = toOutputs(warmup).positions !== null;
   return {
     run: async (video, roi) => {
-      const pixels = (video === null) ? blankPixels() : getPixels(video, roi);
+      const pixels = getPixels(video, roi);
       return toOutputs(await send({ type: "run", pixels }, [pixels.buffer]));
     },
+    locates,
     delete: () => stop(new RecorderError("unloaded", "The model was unloaded"))
   };
 }
@@ -136,10 +138,10 @@ export interface Model {
 
 let loaded: { key: string, model: Promise<Model> } | null = null;
 
-const makeModel = (pieceModel: PieceModel, locates: boolean): Model => {
+const makeModel = (pieceModel: PieceModel): Model => {
   let current: PieceModel | null = pieceModel;
   return {
-    locates,
+    locates: pieceModel.locates,
     detect: async (video, roi = null) => {
       if (current === null) {
         throw new RecorderError("not-ready", "The model is not loaded");
@@ -171,12 +173,7 @@ export const loadModel = (options: ModelOptions = {}): Promise<Model> => {
     return (loaded.key === key) ? loaded.model
       : Promise.reject(new Error("A different model is already loaded; delete it first"));
   }
-  const model: Promise<Model> = loadWorker(wasmUrl, modelUrl)
-    .then(async (pieceModel) => {
-      // Whether the model gives positions, from a run on blank pixels
-      const outputs = await pieceModel.run(null, null);
-      return makeModel(pieceModel, outputs.positions !== null);
-    });
+  const model: Promise<Model> = loadWorker(wasmUrl, modelUrl).then(makeModel);
   loaded = { key, model };
   void model.catch(() => {
     if (loaded?.model === model) {

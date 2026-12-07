@@ -426,4 +426,39 @@ describe("createRecorder", () => {
     expect(updates).toEqual([]);
     expect(frames.size).toBe(0);
   });
+
+  it("schedules 0ms delay when detection finishes past nextRunTime, and 16ms when idle", async () => {
+    const delays: number[] = [];
+    vi.stubGlobal("Worker", class {
+      onmessage: (() => void) | null = null;
+      private ids = new Set<number>();
+      postMessage(ms: number) {
+        delays.push(ms);
+        const id = nextFrameId++;
+        this.ids.add(id);
+        frames.set(id, () => this.onmessage?.());
+      }
+      terminate() {
+        this.ids.forEach((id) => {
+          frames.delete(id);
+        });
+      }
+    });
+    const slowModel: Model = {
+      ...model,
+      detect: async () => {
+        // Simulate inference taking 300ms (longer than the 250ms 4-FPS interval)
+        clock += 300;
+        return { update: oneHotState(board), direction: null, board: null };
+      }
+    };
+    record({ model: slowModel });
+    // Idle tick while paused sleeps 16ms
+    await run(0.25);
+    expect(delays.at(-1)).toBe(16);
+    // Active slow detection finishes behind schedule -> next tick scheduled at 0ms
+    recorder.start();
+    await run(0.25);
+    expect(delays.at(-1)).toBe(0);
+  });
 });

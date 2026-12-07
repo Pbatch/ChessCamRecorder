@@ -83,9 +83,8 @@ const load = async (wasmUrl: string, modelUrl: string): Promise<Float32Array<Arr
     accelerator: "wasm",
     cpuOptions: { numThreads: threaded ? Math.min(MAX_THREADS, navigator.hardwareConcurrency) : 1 }
   });
-  // Warm up, so the first frame is not slow
-  await run(new Uint8Array(MODEL_SIZE * MODEL_SIZE * 4));
-  return [];
+  // Warm up, so the first frame is not slow; return the outputs so loadModel can see whether the model locates
+  return run(new Uint8Array(MODEL_SIZE * MODEL_SIZE * 4));
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {

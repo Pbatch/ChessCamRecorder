@@ -289,6 +289,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   }
 
   const loop = async () => {
+    let ranDetection = false;
     try {
       watchFrames(video);
       const now: number = performance.now();
@@ -307,6 +308,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
         stopped();
       } else if ((newFrame || (decodedFrames(video) ?? 0) > (readFrames ?? Infinity)
         || (now - lastFrameTime) >= FRAME_STALL_MS) && now >= nextRunTime) {
+        ranDetection = true;
         await detectFrame(now);
       }
     } catch (error) {
@@ -314,7 +316,9 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       options.onError?.(toRecorderError(error));
     } finally {
       if (active) {
-        ticker.after(Math.max(TICK_MS, nextRunTime - performance.now()));
+        // When a detection just ran and the next one is already due, start immediately rather than sleeping TICK_MS
+        const delay = ranDetection ? Math.max(0, nextRunTime - performance.now()) : TICK_MS;
+        ticker.after(delay);
       }
     }
   }

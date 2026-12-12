@@ -19,7 +19,7 @@ npm install @chesscam/recorder
 ```ts
 import { createRecorder, loadModel } from "@chesscam/recorder";
 
-// 1. Load the model (about 24 MB, downloaded once)
+// 1. Load the model (about 22 MB, downloaded once)
 const model = await loadModel();
 
 // 2. Point a recorder at a <video> showing the board
@@ -102,11 +102,13 @@ Creates a recorder. It starts paused; call `start()` to begin.
 | `start` | The starting position as FEN, if not the normal start |
 | `timed` | Record how long each move took, saved in the PGN (default `true`) |
 | `play` | Play one side against an online opponent: only report the user's move, once it's certain (about 1.75 s after it's played), and pass each of the opponent's moves with `setGame` and `fromOpponent`. The board may lag behind the opponent's move while the user copies it over. |
+| `color` | In play mode, the side the user plays, or `null` (the default) to read whichever side is to move |
 | `maxFps` | How many frames a second to read (default 4) |
 | `onUpdate(game)` | Called whenever the moves change |
 | `onError(error)` | Called when a frame fails. Recording carries on. |
 | `onFps(fps)` | The current frame rate, about once a second (`null` once it stops) |
 | `onOrientation(corners)` | Called when it works out which way round the board is |
+| `onRoi(roi)` | Where the board is, whenever it moves, or `null` while it's still looking |
 | `onDetect(detection)` | Called with the raw result of every frame |
 
 A recorder has these methods and properties:
@@ -119,7 +121,8 @@ A recorder has these methods and properties:
 | `pgn(headers?)` | The game as PGN text, with any headers you pass (e.g. `White`, `Event`) |
 | `reset(start?)` | Start a new game |
 | `setGame({ moves, start?, fromOpponent?, times? })` | Replace the game yourself, e.g. for a takeback or an online opponent's move |
-| `setRoi(roi)` / `setVideo(video)` | Change where the board is, or which video to read |
+| `setRoi(roi)` / `setVideo(video)` | Change where the board is (`null` to find it again), or which video to read |
+| `setColor(color)` | Change the side the user plays in play mode |
 | `destroy()` | Stop and clean up |
 
 A **game** has:
@@ -162,7 +165,11 @@ For apps that keep the game themselves (e.g. in a store) and pass changes to the
 | `getMoveText(board)` | The last one or two moves, numbered, e.g. `3...Nc6 4.Bb5` |
 | `replay(probs, fps, start?)` | Runs saved model outputs through the tracking, frame by frame, giving the moves and when each was played; for scoring the tracking on recorded games |
 | `replayPlay(probs, fps, options)` | The same, as play mode runs: the user plays one side, and the other side's moves come from a simulated Lichess before the board shows them; gives each move sent, and whether Lichess took it |
-| `BeamTracker`, `PlayTracker`, `DEFAULT_PLAY_OPTIONS` | The move trackers (`PlayTracker` for play mode, `BeamTracker` otherwise) and play mode's settings, to replay with other settings |
+| `BeamTracker`, `PlayTracker`, `DEFAULT_PLAY_OPTIONS`, `PLAY_WEIGHTS` | The move trackers (`PlayTracker` for play mode, `BeamTracker` otherwise), and play mode's settings and the weights of its move scorer, to replay with other settings |
+| `videoReady(video)` | Whether a `<video>` has a frame that can be read |
+| `getOrientation(direction)` | The board's corners, clockwise from the top left, given which way rank 8 faces |
+| `START_FEN` | The normal starting position |
+| `DEFAULT_MODEL_URL`, `DEFAULT_WASM_URL`, `LITERT_VERSION` | Where the model and LiteRT.js runtime load from by default, and the runtime version they need |
 
 The chess rules are exported too: `Position` (legal moves, `play`, `isCheck`, `outcome`, `fen()`), `parseFen`,
 `makeFen`, `parseSan`, `makeSan`, `parseUci`, `makeUci`, and the types `Color`, `Role`, `Piece`, `Square`,
@@ -191,6 +198,5 @@ needed.
 MIT. The chess rules, SAN, FEN and PGN code is its own (`src/rules`). Its dependencies have their own licences:
 
 - [LiteRT.js](https://www.npmjs.com/package/@litertjs/core), which runs the model, is Apache-2.0.
-- The default model, [chessq-chesscam](https://huggingface.co/PBatch23888/chessq-chesscam), is downloaded at runtime,
-  not included in the package. It is under the PolyForm Noncommercial License 1.0.0, so commercial use needs a
-  separate licence for it.
+- The default model, [chesscam-mobilenetv4](https://huggingface.co/PBatch23888/chesscam-mobilenetv4), is MIT. It is
+  downloaded at runtime, not included in the package.

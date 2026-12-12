@@ -24,10 +24,10 @@ const CLASS_SYMBOLS: string[] = [".", "P", "N", "B", "R", "Q", "K", "p", "n", "b
 const NUM_PROBS: number = 64 * CLASS_SYMBOLS.length;
 // Region corners clockwise from the top left when rank 8 is at the top
 const CORNERS: CornerName[] = ["a8", "h8", "h1", "a1"];
-// chesscam-mobilenetv4-320-v3-cal, a MobileNetV4 Conv-M model with baked temperature calibration (T = 1.7798, about
-// 100 ms a frame on a Pixel 7a's CPU, 24.0 MB) that also gives each square's position, so the recorder can find the
+// chesscam-mobilenetv4-320-v5-cal, a MobileNetV4 Conv-M model with baked temperature calibration (T = 1.8160, about
+// 100 ms a frame on a Pixel 7a's CPU, 21.8 MB) that also gives each square's position, so the recorder can find the
 // board itself. Pinned to a commit so a new upload cannot change the model under a deployed app.
-export const DEFAULT_MODEL_URL: string = "https://huggingface.co/PBatch23888/chesscam-mobilenetv4/resolve/d298e9078659094e2ca718345f528c97a20406a5/chesscam-mobilenetv4-320-v3-cal-fp16.tflite";
+export const DEFAULT_MODEL_URL: string = "https://huggingface.co/PBatch23888/chesscam-mobilenetv4/resolve/32f77664af84a98363d0b6e9988ebb3535fe59c2/chesscam-mobilenetv4-320-v5-cal-fp16.tflite";
 // The LiteRT.js runtime must match the library exactly, so the dependency is pinned to this version
 export const LITERT_VERSION: string = "2.6.0";
 export const DEFAULT_WASM_URL: string = `https://cdn.jsdelivr.net/npm/@litertjs/core@${LITERT_VERSION}/wasm/`;

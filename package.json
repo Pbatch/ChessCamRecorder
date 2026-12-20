@@ -46,7 +46,7 @@
     "tsc": "tsc",
     "lint": "biome check --error-on-warnings . && cargo fmt --manifest-path rust/Cargo.toml --all --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features --locked -- -D warnings",
     "format": "biome check --write . && cargo fmt --manifest-path rust/Cargo.toml --all",
-    "check": "npm test && npm run test:rust && npm run tsc && npm run lint",
+    "check": "npm test && npm run test:rust && npm run tsc && npm run build && npm run lint",
     "prepublishOnly": "npm run check"
   },
   "dependencies": {

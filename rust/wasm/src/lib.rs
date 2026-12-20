@@ -12,6 +12,7 @@ use chesscam_core::fit::{self, BoardFit, Roi};
 use chesscam_core::game_board::{self, GameBoard};
 use chesscam_core::play::{PlayOptions, PlayTracker, PlayWeights, TENSOR_NAMES};
 use chesscam_core::position::{Move, Position, PositionError, Setup, make_fen, parse_fen};
+use chesscam_core::session::{Detection, Event, GameChange, Session, SessionOptions, Step};
 use chesscam_core::{game, model, pgn, read, san};
 use wasm_bindgen::prelude::*;
 
@@ -425,7 +426,7 @@ pub struct WasmPlayTracker(PlayTracker);
 #[wasm_bindgen]
 impl WasmPlayTracker {
     /// `color` 0 for White, 1 for Black, -1 for whichever side is to move. The weights' tensors are concatenated in
-    /// `data`, with each one's length in `lengths`, in tensorNames() order.
+    /// `data`, with each one's length in `lengths`, in tensorNames() order; with no lengths, the built-in weights.
     #[wasm_bindgen(constructor)]
     pub fn new(
         color: i32,
@@ -435,6 +436,10 @@ impl WasmPlayTracker {
         data: &[f32],
         lengths: &[u32],
     ) -> Result<WasmPlayTracker, JsValue> {
+        if lengths.is_empty() {
+            let options = PlayOptions { color: color_option(color), tau, hold };
+            return Ok(WasmPlayTracker(PlayTracker::new(PlayWeights::default_weights(), options)));
+        }
         if lengths.len() != TENSOR_NAMES.len() {
             return Err(JsValue::from_str("The play weights need every tensor"));
         }
@@ -587,4 +592,246 @@ pub fn to_direction(centroids: &[f32], width: f64, height: f64) -> Vec<f64> {
 #[wasm_bindgen(js_name = getOrientation)]
 pub fn get_orientation(x: f64, y: f64) -> Vec<String> {
     model::get_orientation([x, y]).iter().map(|s| s.to_string()).collect()
+}
+
+fn roi_of(values: &[f64]) -> Roi {
+    Roi { x: values[0], y: values[1], width: values[2], height: values[3] }
+}
+
+/// What became of a read: `kind` 0 dropped (stale or paused), 1 read again in `readAgain()`, 2 not finite, 3 taken.
+/// A taken read says what changed, in the order to report it: the crop, the board's orientation, then the game.
+#[wasm_bindgen]
+pub struct WasmStep {
+    kind: u8,
+    read_again: Option<Roi>,
+    roi: Option<Option<Roi>>,
+    orientation: Option<[&'static str; 4]>,
+    game: bool,
+}
+
+impl WasmStep {
+    fn of(step: Step) -> WasmStep {
+        let mut out = WasmStep { kind: 0, read_again: None, roi: None, orientation: None, game: false };
+        match step {
+            Step::Ignored => {}
+            Step::ReadAgain(roi) => {
+                out.kind = 1;
+                out.read_again = Some(roi);
+            }
+            Step::NonFinite => out.kind = 2,
+            Step::Read(events) => {
+                out.kind = 3;
+                for event in events {
+                    match event {
+                        Event::Roi(roi) => out.roi = Some(roi),
+                        Event::Orientation(corners) => out.orientation = Some(corners),
+                        Event::Update(_) => out.game = true,
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[wasm_bindgen]
+impl WasmStep {
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    #[wasm_bindgen(js_name = readAgain)]
+    pub fn read_again(&self) -> Option<Vec<f64>> {
+        self.read_again.map(roi_to_vec)
+    }
+
+    #[wasm_bindgen(js_name = roiChanged)]
+    pub fn roi_changed(&self) -> bool {
+        self.roi.is_some()
+    }
+
+    /// The new crop, if it changed to one
+    pub fn roi(&self) -> Option<Vec<f64>> {
+        self.roi.flatten().map(roi_to_vec)
+    }
+
+    /// The board's corners, if its orientation changed
+    pub fn orientation(&self) -> Option<Vec<String>> {
+        self.orientation.map(|corners| corners.iter().map(|c| c.to_string()).collect())
+    }
+
+    #[wasm_bindgen(js_name = gameChanged)]
+    pub fn game_changed(&self) -> bool {
+        self.game
+    }
+}
+
+/// The recorder's per-frame logic (chesscam_core::session); the page runs the loop and the model
+#[wasm_bindgen]
+pub struct WasmSession(Session);
+
+fn detection_of(update: &[f64], direction: Option<Box<[f64]>>, fit: Option<Box<[f64]>>) -> Detection {
+    Detection {
+        update: update.to_vec(),
+        direction: direction.map(|d| [d[0], d[1]]),
+        fit: fit.map(|values| fit_of(&values)),
+    }
+}
+
+#[wasm_bindgen]
+impl WasmSession {
+    /// `color` 0 for White, 1 for Black, -1 for whichever side is to move; `roi` x, y, width, height
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        start: &str,
+        timed: bool,
+        play: bool,
+        color: i32,
+        locates: bool,
+        roi: Option<Box<[f64]>>,
+    ) -> Result<WasmSession, JsValue> {
+        let options = SessionOptions {
+            start: start.to_string(),
+            timed,
+            play,
+            color: color_option(color),
+            locates,
+            roi: roi.map(|values| roi_of(&values)),
+        };
+        Session::new(options).map(WasmSession).map_err(throw)
+    }
+
+    pub fn start(&mut self) {
+        self.0.start();
+    }
+
+    pub fn pause(&mut self) {
+        self.0.pause();
+    }
+
+    pub fn playing(&self) -> bool {
+        self.0.playing()
+    }
+
+    pub fn tick(&mut self, now: f64, rate: f64) {
+        self.0.tick(now, rate);
+    }
+
+    /// The epoch, as a u32 so it crosses as a number
+    pub fn epoch(&self) -> u32 {
+        self.0.epoch() as u32
+    }
+
+    pub fn crop(&self) -> Option<Vec<f64>> {
+        self.0.crop().map(roi_to_vec)
+    }
+
+    fn full_epoch(&self, epoch: u32) -> u64 {
+        if epoch == self.0.epoch() as u32 { self.0.epoch() } else { u64::MAX }
+    }
+
+    /// A read: the 64x13 frame in square order, rank 8's direction (x, y) and the board's fit (as fitBoard gives it),
+    /// if the model gave them
+    #[wasm_bindgen(js_name = onRead)]
+    pub fn on_read(
+        &mut self,
+        epoch: u32,
+        update: &[f64],
+        direction: Option<Box<[f64]>>,
+        fit: Option<Box<[f64]>>,
+        width: f64,
+        height: f64,
+    ) -> Result<WasmStep, JsValue> {
+        let epoch = self.full_epoch(epoch);
+        let step = self.0.on_read(epoch, &detection_of(update, direction, fit), width, height).map_err(throw)?;
+        Ok(WasmStep::of(step))
+    }
+
+    #[wasm_bindgen(js_name = onReread)]
+    pub fn on_reread(
+        &mut self,
+        epoch: u32,
+        update: &[f64],
+        direction: Option<Box<[f64]>>,
+        fit: Option<Box<[f64]>>,
+        width: f64,
+        height: f64,
+    ) -> Result<WasmStep, JsValue> {
+        let epoch = self.full_epoch(epoch);
+        let step = self.0.on_reread(epoch, &detection_of(update, direction, fit), width, height).map_err(throw)?;
+        Ok(WasmStep::of(step))
+    }
+
+    /// Looks for the board afresh; whether the crop was dropped (to report as null)
+    #[wasm_bindgen(js_name = resetCrop)]
+    pub fn reset_crop(&mut self) -> bool {
+        !self.0.reset_crop().is_empty()
+    }
+
+    #[wasm_bindgen(js_name = setRoi)]
+    pub fn set_roi(&mut self, roi: Option<Box<[f64]>>) -> bool {
+        !self.0.set_roi(roi.map(|values| roi_of(&values))).is_empty()
+    }
+
+    #[wasm_bindgen(js_name = setColor)]
+    pub fn set_color(&mut self, color: i32) {
+        self.0.set_color(color_option(color));
+    }
+
+    #[wasm_bindgen(js_name = setGame)]
+    pub fn set_game(
+        &mut self,
+        moves: &str,
+        start: Option<String>,
+        from_opponent: bool,
+        times: Option<Box<[f64]>>,
+    ) -> Result<bool, JsValue> {
+        let change = GameChange { moves: moves.to_string(), start, from_opponent, times: times.map(|t| t.to_vec()) };
+        self.0.set_game(change).map_err(throw)
+    }
+
+    pub fn reset(&mut self, start: Option<String>) -> Result<(), JsValue> {
+        self.0.reset(start.as_deref()).map_err(throw)
+    }
+
+    pub fn pgn(&self, keys: Vec<String>, values: Vec<String>) -> Result<String, JsValue> {
+        let headers: Vec<(String, String)> = keys.into_iter().zip(values).collect();
+        self.0.pgn(&headers).map_err(throw)
+    }
+
+    #[wasm_bindgen(js_name = gameFen)]
+    pub fn game_fen(&self) -> String {
+        self.0.game().fen.clone()
+    }
+
+    #[wasm_bindgen(js_name = gameMoves)]
+    pub fn game_moves(&self) -> String {
+        self.0.game().moves.clone()
+    }
+
+    #[wasm_bindgen(js_name = gameStart)]
+    pub fn game_start(&self) -> String {
+        self.0.game().start.clone()
+    }
+
+    #[wasm_bindgen(js_name = gameLastMove)]
+    pub fn game_last_move(&self) -> String {
+        self.0.game().last_move.clone()
+    }
+
+    #[wasm_bindgen(js_name = gameFromOpponent)]
+    pub fn game_from_opponent(&self) -> bool {
+        self.0.game().from_opponent
+    }
+
+    #[wasm_bindgen(js_name = gameTimes)]
+    pub fn game_times(&self) -> Vec<f64> {
+        self.0.game().times.clone()
+    }
+}
+
+/// Play mode's built-in weights, end to end in tensorNames() order, to check against PLAY_WEIGHTS
+#[wasm_bindgen(js_name = defaultPlayWeights)]
+pub fn default_play_weights() -> Vec<f32> {
+    PlayWeights::default_weights().tensors.concat()
 }

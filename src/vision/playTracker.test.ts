@@ -4,7 +4,9 @@ import { START_FEN } from "../constants.js";
 import { makeUpdatePayload } from "../game.js";
 import { makeGame, oneHotState, videoProbs } from "../test/helpers.js";
 import type { Game } from "../types.js";
-import { PlayTracker } from "./playTracker.js";
+import { decodeWeights, PlayTracker } from "./playTracker.js";
+import { PLAY_WEIGHTS } from "./playWeights.js";
+import { defaultPlayWeights } from "../wasm/core.js";
 import { replay } from "./replay.js";
 
 const AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
@@ -23,6 +25,12 @@ const run = (tracker: PlayTracker, game: Game, ...scenes: [number[][], number][]
   }
   return game;
 };
+
+describe("play weights", () => {
+  it("are built into the core as PLAY_WEIGHTS has them (else run scripts/export-play-weights.mjs)", () => {
+    expect(defaultPlayWeights()).toEqual(decodeWeights(PLAY_WEIGHTS).data);
+  });
+});
 
 describe("PlayTracker", () => {
   it("sends a move once it settles after being played", () => {

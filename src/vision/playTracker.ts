@@ -41,7 +41,9 @@ interface DecodedWeights {
 // Decoded once per set of weights, as a tracker is made for every new game
 const decoded = new WeakMap<PlayWeights, DecodedWeights>();
 
-const decodeWeights = (weights: PlayWeights): DecodedWeights => {
+const NO_WEIGHTS: DecodedWeights = { data: new Float32Array(0), lengths: new Uint32Array(0) };
+
+export const decodeWeights = (weights: PlayWeights): DecodedWeights => {
   let out = decoded.get(weights);
   if (out === undefined) {
     const tensors = core.WasmPlayTracker.tensorNames().map((name) => decodeBase64F32(weights.tensors[name].data_b64));
@@ -69,7 +71,8 @@ export class PlayTracker implements MoveTracker {
 
   constructor(options: Partial<PlayOptions> = {}) {
     const opts = { ...DEFAULT_PLAY_OPTIONS, ...options };
-    const { data, lengths } = decodeWeights(opts.weights);
+    // The core has the default weights built in
+    const { data, lengths } = (opts.weights === PLAY_WEIGHTS) ? NO_WEIGHTS : decodeWeights(opts.weights);
     this.#tracker = core.call(() => new core.WasmPlayTracker(colorCode(opts.color), opts.tau, opts.hold,
       opts.weights.use_dt, data, lengths));
   }

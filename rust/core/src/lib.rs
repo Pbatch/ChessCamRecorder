@@ -20,6 +20,7 @@ pub mod play;
 pub mod position;
 pub mod read;
 pub mod san;
+pub mod session;
 
 pub use board::{Board, Color, Role, Square};
 pub use game_board::{GameBoard, make_board};

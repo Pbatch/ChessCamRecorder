@@ -1,15 +1,12 @@
-import { makeBoard } from "./chess/board.js";
 import { START_FEN } from "./constants.js";
 import { type RecorderError, toRecorderError } from "./errors.js";
-import { keptTimes, makePgn, makeUpdatePayload, newGame, updateTimes } from "./game.js";
 import type { Color } from "./rules/board.js";
 import type { CornerName, Game, Roi } from "./types.js";
-import { BeamTracker, type MoveTracker } from "./vision/beamTracker.js";
-import { PlayTracker } from "./vision/playTracker.js";
-import { type Detection, getOrientation, type Model } from "./vision/model.js";
-import { AutoCrop } from "./vision/autoCrop.js";
-import { boardDirection, goodFit } from "./vision/board.js";
+import { flatten } from "./vision/beamTracker.js";
+import type { Detection, Model } from "./vision/model.js";
+import type { BoardFit } from "./vision/board.js";
 import { videoReady } from "./vision/video.js";
+import * as core from "./wasm/core.js";
 
 // How often the FPS reported updates, in ms
 const FPS_INTERVAL = 1000;
@@ -110,40 +107,39 @@ const FRAME_STALL_MS = 1000;
 const decodedFrames = (video: HTMLVideoElement): number | null =>
   (typeof video.getVideoPlaybackQuality === "function") ? video.getVideoPlaybackQuality().totalVideoFrames : null;
 
-const sameGame =(a: Pick<Game, "start" | "moves" | "fromOpponent">, b: Pick<Game, "start" | "moves" | "fromOpponent">) =>
-  (a.start === b.start) && (a.moves === b.moves) && (a.fromOpponent === b.fromOpponent);
+const roiArray = (roi: Roi | null): Float64Array | undefined =>
+  (roi === null) ? undefined : Float64Array.of(roi.x, roi.y, roi.width, roi.height);
+
+const toRoi = (values: ArrayLike<number>): Roi => ({ x: values[0], y: values[1], width: values[2], height: values[3] });
+
+const fitArray = (fit: BoardFit | null): Float64Array | undefined =>
+  (fit === null) ? undefined : Float64Array.from([...fit.corners.flat(), fit.inliers, fit.sigma]);
+
+const colorCode = (color: Color | null): number => (color === null) ? -1 : (color === "white") ? 0 : 1;
+
+// Kind of core.WasmStep
+const IGNORED = 0;
+const READ_AGAIN = 1;
+const NON_FINITE = 2;
 
 // Reads moves off a board in a video, a frame at a time, until destroyed. Starts paused: call start().
+// What is done with each frame read is the Rust core's (rust/core/src/session.rs); this runs the loop and the model.
 export const createRecorder = (options: RecorderOptions): Recorder => {
   const { model, timed = true, play = false, maxFps = DEFAULT_MAX_FPS } = options;
   let video: HTMLVideoElement = options.video;
-  let roi: Roi | null = options.roi ?? null;
-  let color: Color | null = options.color ?? null;
-  let game: Game = newGame(options.start ?? START_FEN);
-
-  // Follows several ways the game may have gone, so a move can still be corrected a few seconds on. In play mode, it
-  // shows the user's move once it is certain, and the board may be behind the opponent's.
-  const makeTracker = (): MoveTracker => play ? new PlayTracker({ color }) : new BeamTracker();
-  let tracker = makeTracker();
-  // The crop the recorder keeps itself, with no region given
-  const autoCrop = new AutoCrop();
-  let autoRoi: Roi | null = null;
-  let playing: boolean = false;
-  let direction: number[] | null = null;
-  let orientationKey: string = "";
-  // Counts the times the board was looked for afresh, so a frame read before then is not used after
-  let resets: number = 0;
-  // Looks for the board afresh, e.g. in a new video, whose board may be elsewhere and turned another way
-  const resetAutoCrop = () => {
-    resets += 1;
-    autoCrop.reset();
-    if (autoRoi !== null) {
-      autoRoi = null;
+  const session = core.call(() => new core.WasmSession(options.start ?? START_FEN, timed, play,
+    colorCode(options.color ?? null), model.locates, roiArray(options.roi ?? null)));
+  // The game as the session has it, made again only when it changes
+  const readGame = (): Game => ({
+    fen: session.gameFen(), moves: session.gameMoves(), start: session.gameStart(), lastMove: session.gameLastMove(),
+    fromOpponent: session.gameFromOpponent(), times: Array.from(session.gameTimes())
+  });
+  let game: Game = readGame();
+  // When the board is looked for afresh (a new region or video), the crop the session kept is dropped
+  const reportCropDropped = (dropped: boolean) => {
+    if (dropped) {
       options.onRoi?.(null);
     }
-    // Reported again from the next frame, even if it is the same
-    direction = null;
-    orientationKey = "";
   }
   // Detections started since the FPS was last reported, which is about once a second
   let fpsSince: number = 0;
@@ -160,14 +156,8 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
   let lastFrameTime: number = 0;
   // How many frames the video had decoded at the last read
   let readFrames: number | null = null;
-  // A clock that stops while detection is paused, in ms. The tracker runs on it, so a pause neither counts as time
-  // for its settings nor uses up the time a move can still be corrected in, and moves are timed on it, from where it
-  // was when detection last started on a game without moves.
-  let playClock: number = 0;
   // Whether detection was running at the last frame, to report when it stops
   let running: boolean = false;
-  let lastTick: number | null = null;
-  let recordStart: number = 0;
 
   const watchFrames = (next: HTMLVideoElement | null) => {
     if (next === frameVideo) {
@@ -217,74 +207,44 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     }
     fpsFrames += 1;
 
-    const auto: boolean = (roi === null) && model.locates;
-    const resetsBefore: number = resets;
-    let detection = await model.detect(video, auto ? autoCrop.roi : roi);
-    // The board was looked for afresh while the frame was read (e.g. a new video started), so the frame is of the old
-    // one
-    if (resets !== resetsBefore) {
-      return;
+    const epoch = session.epoch();
+    const crop = session.crop();
+    let detection = await model.detect(video, (crop === undefined) ? null : toRoi(crop));
+    const pass = (read: Detection, again: boolean): core.WasmStep => {
+      const args = [epoch, flatten(read.update), (read.direction === null) ? undefined : Float64Array.from(read.direction),
+        fitArray(read.board), video.videoWidth, video.videoHeight] as const;
+      return core.call(() => again ? session.onReread(...args) : session.onRead(...args));
     }
-    // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in, whose
-    // fit decides (see AutoCrop.propose)
-    const proposed = auto ? autoCrop.propose(detection.board, video.videoWidth, video.videoHeight) : null;
-    if (proposed !== null) {
-      detection = await model.detect(video, proposed);
-      if (resets !== resetsBefore) {
-        return;
-      }
+    let step = pass(detection, false);
+    // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in
+    const again = step.readAgain();
+    if (again !== undefined) {
+      detection = await model.detect(video, toRoi(again));
+      step = pass(detection, true);
     }
-    const { update, board } = detection;
-    // A NaN would stay in the smoothed state for good, and no move scores above 0 against it
-    if (!update.every((square) => square.every(Number.isFinite))) {
+    const kind = step.kind();
+    if (kind === NON_FINITE) {
       console.warn("Skipped a frame with non-finite probabilities");
-      return;
     }
-    // Paused or destroyed while the frame was read
-    if (!active || !playing) {
+    // Read before the board was looked for afresh, paused, or destroyed while the frame was read
+    if (kind === IGNORED || kind === NON_FINITE || kind === READ_AGAIN || !active) {
+      step.free();
       return;
     }
     running = true;
-    // Only reads of the board's crop with a good fit are used (see AutoCrop.update)
-    let useRead: boolean = true;
-    if (auto && (roi === null)) {
-      useRead = autoCrop.update(board, video.videoWidth, video.videoHeight, playClock);
-      if (autoCrop.roi !== autoRoi) {
-        autoRoi = autoCrop.roi;
-        options.onRoi?.(autoRoi);
-      }
+    if (step.roiChanged()) {
+      const roi = step.roi();
+      options.onRoi?.((roi === undefined) ? null : toRoi(roi));
     }
-    // The board's own corners give its direction more surely than where the model looked. With a model that finds the
-    // board, a frame without a good fit has no direction: where the model looked is noise when no board is in view.
-    let newDirection: number[] | null = detection.direction;
-    if (model.locates) {
-      newDirection = goodFit(board) ? boardDirection(board.corners) : null;
+    const orientation = step.orientation();
+    if (orientation !== undefined) {
+      options.onOrientation?.(orientation as CornerName[]);
     }
-    // The first frame starts the smoothed direction, so it does not wait to climb from zero
-    if (newDirection?.every(Number.isFinite)) {
-      // Smoothed, so a board near 45 degrees does not flicker between orientations
-      direction = (direction === null) ? newDirection
-        : direction.map((d, i) => 0.5 * d + 0.5 * newDirection[i]);
-      const orientation = getOrientation(direction);
-      if (orientation.join() !== orientationKey) {
-        orientationKey = orientation.join();
-        options.onOrientation?.(orientation);
-      }
-    }
-    if (!useRead) {
-      options.onDetect?.(detection);
-      return;
-    }
-    const elapsed = timed ? (playClock - recordStart) : undefined;
-    const shown = tracker.update(update, playClock, game);
-    if (shown !== null) {
-      // A corrected move is timed from when it was played, which may be a few seconds back
-      const ago = shown.times.map((time) => (time === null) ? null : playClock - time);
-      const payload = makeUpdatePayload(shown.board);
-      game = { ...payload, start: game.start, times: updateTimes(game, payload.moves, elapsed, ago) };
+    if (step.gameChanged()) {
+      game = readGame();
       options.onUpdate?.(game);
     }
-
+    step.free();
     options.onDetect?.(detection);
   }
 
@@ -293,18 +253,10 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     try {
       watchFrames(video);
       const now: number = performance.now();
-      if (!playing) {
-        lastTick = null;
-        if (game.lastMove === "") {
-          recordStart = playClock;
-        }
-      } else {
-        playClock += (now - (lastTick ?? now)) * (video.playbackRate || 1);
-        lastTick = now;
-      }
+      session.tick(now, video.playbackRate);
       // The tracker keeps its ways the game may have gone over a pause. It starts again only when the game is
       // changed other than by it.
-      if (!playing || !videoReady(video)) {
+      if (!session.playing() || !videoReady(video)) {
         stopped();
       } else if ((newFrame || (decodedFrames(video) ?? 0) > (readFrames ?? Infinity)
         || (now - lastFrameTime) >= FRAME_STALL_MS) && now >= nextRunTime) {
@@ -335,47 +287,41 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       return running;
     },
     start: () => {
-      playing = true;
+      session.start();
     },
     pause: () => {
-      playing = false;
+      session.pause();
     },
     setRoi: (next) => {
-      roi = next;
       // Looks for the board afresh if the region is cleared later
-      resetAutoCrop();
+      reportCropDropped(session.setRoi(roiArray(next)));
     },
     setVideo: (next) => {
       if (next !== video) {
-        resetAutoCrop();
+        reportCropDropped(session.resetCrop());
       }
       video = next;
     },
     setColor: (next) => {
-      color = next;
-      if (tracker instanceof PlayTracker) {
-        tracker.setColor(next);
-      }
+      session.setColor(colorCode(next));
     },
     setGame: (change) => {
-      const start: string = change.start ?? game.start;
-      const fromOpponent: boolean = change.fromOpponent ?? false;
-      if (sameGame(game, { start, moves: change.moves, fromOpponent })) {
-        return;
+      if (core.call(() => session.setGame(change.moves, change.start, change.fromOpponent ?? false,
+        (change.times === undefined) ? undefined : Float64Array.from(change.times)))) {
+        game = readGame();
       }
-      const board = makeBoard({ moves: change.moves, start });
-      // By default, the times of the moves the game still has
-      const kept: number[] = (start === game.start) ? keptTimes(game, board.moves) : [];
-      game = { ...makeUpdatePayload(board, fromOpponent), start, times: timed ? (change.times ?? kept) : [] };
     },
-    reset: (start = game.start) => {
-      game = newGame(start);
-      tracker = makeTracker();
+    reset: (start) => {
+      core.call(() => session.reset(start));
+      game = readGame();
     },
-    pgn: (headers = {}) => makePgn(game, headers),
+    pgn: (headers = {}) => {
+      const entries = Object.entries(headers);
+      return core.call(() => session.pgn(entries.map(([key]) => key), entries.map(([, value]) => value)));
+    },
     destroy: () => {
       active = false;
-      playing = false;
+      session.pause();
       ticker.stop();
       watchFrames(null);
     }

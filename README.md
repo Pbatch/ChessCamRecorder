@@ -177,11 +177,14 @@ The chess rules are exported too: `Position` (legal moves, `play`, `isCheck`, `o
 
 ## Development
 
-The chess rules and the move tracking are written in Rust (`rust/core`) and run as WebAssembly (`rust/wasm` has the
-bindings). The module is built into `src/wasm/pkg` and inlined into the package as base64, so it loads synchronously
-and there is no extra file for an app to serve. The TypeScript in `src/` keeps the public API and runs the model,
-the camera and the recorder's loop. Building needs Rust with the WebAssembly target, and wasm-bindgen's CLI at the
-version `rust/wasm/Cargo.toml` pins:
+The chess rules, the move tracking and what the recorder does with each frame read (`Session`, in
+`rust/core/src/session.rs`) are written in Rust (`rust/core`) and run as WebAssembly (`rust/wasm` has the bindings). A
+native app drives a `Session` the way `src/recorder.ts` does: it runs the camera, the model and the loop, and the
+session decides the rest. The module is built into `src/wasm/pkg` and inlined into the package as base64, so it loads
+synchronously and there is no extra file for an app to serve. The TypeScript in `src/` keeps the public API and runs the
+model, the camera and the recorder's loop. Play mode's weights are built into the core (`rust/core/data`); after
+changing `src/vision/playWeights.ts`, run `node scripts/export-play-weights.mjs`. Building needs Rust with the
+WebAssembly target, and wasm-bindgen's CLI at the version `rust/wasm/Cargo.toml` pins:
 
 ```
 rustup target add wasm32-unknown-unknown

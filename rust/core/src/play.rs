@@ -61,6 +61,30 @@ pub struct PlayWeights {
     pub tensors: Vec<Vec<f32>>,
 }
 
+impl PlayWeights {
+    /// The weights play mode ships with (data/play_weights.bin, written from src/vision/playWeights.ts by
+    /// scripts/export-play-weights.mjs)
+    pub fn default_weights() -> PlayWeights {
+        static BYTES: &[u8] = include_bytes!("../data/play_weights.bin");
+        let word = |i: usize| [BYTES[4 * i], BYTES[4 * i + 1], BYTES[4 * i + 2], BYTES[4 * i + 3]];
+        let count = u32::from_le_bytes(word(0)) as usize;
+        let mut offset = 1 + count;
+        let tensors = (1..=count)
+            .map(|i| {
+                let length = u32::from_le_bytes(word(i)) as usize;
+                let tensor = (offset..offset + length).map(|j| f32::from_le_bytes(word(j))).collect();
+                offset += length;
+                tensor
+            })
+            .collect();
+        PlayWeights { use_dt: true, tensors }
+    }
+}
+
+/// Play mode's operating point: how sure it must be of a move (tau), and for how many more frames (hold)
+pub const DEFAULT_TAU: f64 = 0.95;
+pub const DEFAULT_HOLD: u32 = 0;
+
 #[derive(Clone, Debug)]
 pub struct PlayOptions {
     pub color: Option<Color>,

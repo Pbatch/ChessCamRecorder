@@ -22,8 +22,8 @@ bindgen --language kotlin --out-dir "../$out/kotlin"
 bindgen --language swift --out-dir "../$out/swift"
 
 if [ "${1:-}" = android ]; then
-  cargo ndk --manifest-path rust/Cargo.toml -t arm64-v8a -t x86_64 -o "$out/android/jniLibs" \
-    build --release -p chesscam-ffi
+  # In rust/, as cargo-ndk reads the workspace's metadata from the folder it runs in
+  (cd rust && cargo ndk -t arm64-v8a -t x86_64 -o "../$out/android/jniLibs" build --release -p chesscam-ffi)
 fi
 
 if [ "${1:-}" = apple ]; then

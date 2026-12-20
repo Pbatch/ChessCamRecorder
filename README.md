@@ -209,7 +209,34 @@ scripts/build-ffi.sh apple     # and ChessCamCore.xcframework (on a Mac, with th
 scripts/test-ffi-kotlin.sh     # runs rust/ffi/tests/kotlin on the JVM (needs kotlinc and JNA_JAR)
 ```
 
-Android apps also need JNA (`net.java.dev.jna:jna:5.17.0@aar`).
+Android apps can take all of this as one library, `net.chesscam:chesscam-core`, which each release publishes to this
+repo's GitHub Packages (`.github/workflows/publish-android.yml`; it brings JNA and the R8 rules JNA needs). GitHub
+Packages asks for a login even to read a public package: a GitHub token with `read:packages`, here in
+`~/.gradle/gradle.properties` as `gpr.user` and `gpr.key`:
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        maven {
+            url = uri("https://maven.pkg.github.com/Pbatch/ChessCamRecorder")
+            credentials {
+                username = providers.gradleProperty("gpr.user").get()
+                password = providers.gradleProperty("gpr.key").get()
+            }
+        }
+    }
+}
+
+// build.gradle.kts
+dependencies {
+    implementation("net.chesscam:chesscam-core:0.5.0")
+}
+```
+
+To build it yourself: `scripts/build-ffi.sh android`, then `gradle -p android publishToMavenLocal` (or
+`assembleRelease` for the `.aar`). Apps that take the generated Kotlin and `.so` files instead also need JNA
+(`net.java.dev.jna:jna:5.17.0@aar`).
 
 To run the demo: `cd examples/demo && npm install && npm run dev`. You can add `?video=<url>&t=<start s>&roi=x,y,w,h`
 to the URL to play a video, and `&wasm=<url>` to load the runtime from the page's own site.
@@ -219,7 +246,8 @@ replays of recorded games in ChessCam's research repo.
 
 To release: bump `version` in `package.json`, commit and push, then publish a GitHub release tagged `v<version>`
 (e.g. `v0.1.1`). `.github/workflows/publish.yml` publishes it to npm with trusted publishing, so no npm token is
-needed.
+needed, and `.github/workflows/publish-android.yml` publishes the Android library to GitHub Packages with the
+workflow's own token.
 
 ## Licence
 

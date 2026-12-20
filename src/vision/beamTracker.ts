@@ -1,9 +1,6 @@
-import type { Position } from "../rules/position.js";
-import { parseSan } from "../rules/san.js";
-import { GameBoard, makeBoard } from "../chess/board.js";
-import { getMovesPairs } from "../chess/moves.js";
-import type { MovesPair, TrackedGame } from "../types.js";
-import { BayesianTracker, DEFAULT_BAYESIAN_OPTIONS, type BayesianOptions } from "./bayesianTracker.js";
+import { type GameBoard, wrapBoard } from "../chess/board.js";
+import type { TrackedGame } from "../types.js";
+import * as core from "../wasm/core.js";
 
 // Follows several ways the game may have gone at once, so a move played for good can still be taken back when later
 // frames fit a game without it better, such as a capture and recapture that a hand over the board seemed to show. Used in
@@ -30,7 +27,7 @@ export interface BeamOptions {
 
 // Tuned on the 95-game validation split and verified on the 78-game held-out test split (F2c):
 // wider beam, larger margin, and no horizon cutoff keep the true line alive through brief occlusions.
-const DEFAULT_BEAM_OPTIONS: BeamOptions = { width: 8, margin: 60 };
+export const DEFAULT_BEAM_OPTIONS: BeamOptions = { width: 8, margin: 60 };
 
 // What the tracker shows: the whole game, and when each move was played (the `now` of the frame its tracker played
 // it on, or null for a provisional move or one from before the tracker started)
@@ -44,160 +41,78 @@ export interface MoveTracker {
   update(update: number[][], now: number, game: TrackedGame): BeamMove | null
 }
 
-interface History {
-  // Moves after the final ones, and when each was played, in ms
+// A frame as the core takes it: 64 squares by 13 labels, flat
+const frame = new Float64Array(64 * 13);
+
+export const flatten = (update: number[][]): Float64Array => {
+  for (let i = 0; i < 64; i++) {
+    frame.set(update[i], 13 * i);
+  }
+  return frame;
+}
+
+export const toBeamMove = (tracked: core.WasmTracked | undefined): BeamMove | null => {
+  if (tracked === undefined) {
+    return null;
+  }
+  const board = wrapBoard(tracked.board());
+  const times = Array.from(tracked.times(), (time) => Number.isNaN(time) ? null : time);
+  tracked.free();
+  return { board, times };
+}
+
+// How a history stands: its moves after the final ones and when each was played (ms), its score, and the move shown
+// provisionally after them, if any
+export interface BeamHistory {
   sans: string[],
   times: number[],
-  position: Position,
-  movesPairs: MovesPair[],
-  tracker: BayesianTracker,
+  fen: string,
   score: number,
-  // The move shown provisionally after `sans`, if any
   greedy: string | null
 }
 
+export interface BayesianOptions {
+  // Chance that the game moves on by one more move, per REFERENCE_INTERVAL. Scaled to the time between frames, so the
+  // tracker behaves the same however many frames a second the device manages.
+  moveChance: number,
+  // How sure the tracker must be of a move before showing it, and of a move with a reply before playing it for good.
+  // Above 0.5, so only one move can pass it at a time.
+  threshold: number,
+  // Chance that the model read a frame with the board turned half way round, as it sometimes does in endgames, when
+  // where the pieces stand no longer shows which side is White. Each way is weighed by how well it explains the frame
+  // either way round, so a frame read turned round counts for the right squares instead of looking like every piece
+  // moved. 0 reads every frame as it comes.
+  flipChance: number
+}
+
+// Calibration temperature is baked into the model weights (ChessCamResearch scripts/calibrate_temperature.py), so
+// plain Bayes' rule (no tracker-side temperature, floor, or evidenceWeight) beats the earlier hand-tuned settings.
+export const DEFAULT_BAYESIAN_OPTIONS: BayesianOptions = {
+  moveChance: 0.01, threshold: 0.95, flipChance: 0.05
+};
+
 export class BeamTracker implements MoveTracker {
-  readonly #options: BeamOptions;
-  readonly #trackerOptions: BayesianOptions;
-  // The game up to the moves that are final, and the histories on from it. Null until the first frame.
-  #start: string = "";
-  #final: string[] = [];
-  #finalTimes: (number | null)[] = [];
-  #histories: History[] | null = null;
-  // The moves the app's game had when this tracker last checked or changed it, to see if anything else changed it
-  #known: string | null = null;
-  // The game last shown, as SAN with the provisional move, to show a change only once
-  #shown: string = "";
-  // Moves and replies from each position, by FEN, shared between histories
-  #pairs = new Map<string, MovesPair[]>();
+  readonly #tracker: core.WasmBeamTracker;
 
   constructor(trackerOptions: Partial<BayesianOptions> = {}, options: Partial<BeamOptions> = {}) {
-    this.#options = { ...DEFAULT_BEAM_OPTIONS, ...options };
-    this.#trackerOptions = { ...DEFAULT_BAYESIAN_OPTIONS, ...trackerOptions };
+    const beam = { ...DEFAULT_BEAM_OPTIONS, ...options };
+    const bayes = { ...DEFAULT_BAYESIAN_OPTIONS, ...trackerOptions };
+    this.#tracker = new core.WasmBeamTracker(bayes.moveChance, bayes.threshold, bayes.flipChance, beam.width,
+      beam.margin);
   }
 
-  get histories(): readonly History[] {
-    return this.#histories ?? [];
+  // The histories kept, best first
+  get histories(): readonly BeamHistory[] {
+    const tracker = this.#tracker;
+    return Array.from({ length: tracker.historyCount() }, (_, i) => ({
+      sans: tracker.historySans(i), times: Array.from(tracker.historyTimes(i)), fen: tracker.historyFen(i),
+      score: tracker.historyScore(i), greedy: tracker.historyGreedy(i) ?? null
+    }));
   }
 
   // `update` is a 64x13 state in square order for one frame, `now` its time in ms, and `game` the game as it is
   // now. Returns the game to show, if it changed.
   update(update: number[][], now: number, game: TrackedGame): BeamMove | null {
-    let histories = this.#histories;
-    if (histories === null || game.start !== this.#start || game.moves !== this.#known) {
-      histories = this.#restart(game);
-    }
-    const next: History[] = [];
-    for (const history of histories) {
-      const move = history.tracker.update(update, now, { movesPairs: history.movesPairs, position: history.position });
-      history.score += history.tracker.frameLogLikelihood;
-      if (move === null) {
-        next.push(history);
-      } else if (move.greedy) {
-        history.greedy = move.san;
-        next.push(history);
-      } else {
-        // Split: a copy plays the move, and this history goes on without it
-        const played = history.tracker.clone();
-        const share = history.tracker.exclude(move.san);
-        const position = history.position.clone();
-        const chessMove = parseSan(position, move.san);
-        if (chessMove === undefined) {
-          throw new Error(`The tracker played ${move.san}, which is illegal here`);
-        }
-        position.play(chessMove);
-        next.push({
-          sans: [...history.sans, move.san], times: [...history.times, now], position,
-          movesPairs: this.#movesPairs(position), tracker: played, score: history.score + Math.log(share), greedy: null
-        });
-        if (share < 1) {
-          history.score += Math.log(1 - share);
-          history.greedy = null;
-          next.push(history);
-        }
-      }
-    }
-    const kept = this.#prune(next);
-    this.#finalise(kept);
-    this.#histories = kept;
-
-    const best = kept[0];
-    const sans = [...this.#final, ...best.sans, ...((best.greedy === null) ? [] : [best.greedy])];
-    const shown = sans.join(" ");
-    if (shown === this.#shown) {
-      return null;
-    }
-    this.#shown = shown;
-    const board = new GameBoard(this.#start);
-    for (const san of sans) {
-      board.playSan(san);
-    }
-    this.#known = board.moves;
-    const times = [...this.#finalTimes, ...best.times, ...((best.greedy === null) ? [] : [null])];
-    return { board, times };
-  }
-
-  // One history from the app's game, all of whose moves are final
-  #restart(game: TrackedGame): History[] {
-    const board = makeBoard(game);
-    this.#start = game.start;
-    this.#final = board.history.map(({ san }) => san);
-    this.#finalTimes = this.#final.map(() => null);
-    this.#known = game.moves;
-    this.#shown = this.#final.join(" ");
-    const position = board.position.clone();
-    return [{
-      sans: [], times: [], position, movesPairs: this.#movesPairs(position),
-      tracker: new BayesianTracker(this.#trackerOptions), score: 0, greedy: null
-    }];
-  }
-
-  // The best histories, best first, one per position, with scores relative to the best
-  #prune(histories: History[]): History[] {
-    histories.sort((a, b) => b.score - a.score);
-    const margin = this.#options.margin;
-    const seen = new Set<string>();
-    const kept: History[] = [];
-    for (const history of histories) {
-      const key = positionKey(history.position);
-      if (seen.has(key) || history.score < histories[0].score - margin) {
-        continue;
-      }
-      seen.add(key);
-      kept.push(history);
-      if (kept.length === this.#options.width) break;
-    }
-    const best = kept[0].score;
-    for (const history of kept) history.score -= best;
-    return kept;
-  }
-
-  // Moves every history has are final
-  #finalise(histories: History[]) {
-    let shared = 0;
-    while (histories.every((h) => shared < h.sans.length && h.sans[shared] === histories[0].sans[shared])) {
-      shared += 1;
-    }
-    if (shared === 0) return;
-    this.#final.push(...histories[0].sans.slice(0, shared));
-    this.#finalTimes.push(...histories[0].times.slice(0, shared));
-    for (const history of histories) {
-      history.sans = history.sans.slice(shared);
-      history.times = history.times.slice(shared);
-    }
-  }
-
-  #movesPairs(position: Position): MovesPair[] {
-    const key = positionKey(position);
-    let pairs = this.#pairs.get(key);
-    if (pairs === undefined) {
-      if (this.#pairs.size > 500) this.#pairs.clear();
-      pairs = getMovesPairs(position);
-      this.#pairs.set(key, pairs);
-    }
-    return pairs;
+    return toBeamMove(core.call(() => this.#tracker.update(flatten(update), now, game.start, game.moves)));
   }
 }
-
-// The position, without the move counters, which differ between move orders that reach it
-const positionKey = (position: Position): string => position.fen().split(" ").slice(0, 4).join(" ");

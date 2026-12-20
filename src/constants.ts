@@ -6,16 +6,11 @@ export const MODEL_SIZE: number = 320;
 const LABELS: string[] = ["b", "k", "n", "p", "q", "r", "B", "K", "N", "P", "Q", "R", "."];
 export const NUM_LABELS: number = LABELS.length;
 export const EMPTY: number = LABELS.indexOf(".");
-export const PIECE_SYMBOLS: Role[] = ["bishop", "king", "knight", "pawn", "queen", "rook"];
-
-export const labelToPiece = (label: number): Piece => ({
-  role: PIECE_SYMBOLS[label % 6],
-  color: (label > 5) ? 'white' : 'black'
-});
+const PIECE_SYMBOLS: Role[] = ["bishop", "king", "knight", "pawn", "queen", "rook"];
 
 export const pieceToLabel = (piece: Piece): number =>
   ((piece.color === 'white') ? 6 : 0) + PIECE_SYMBOLS.indexOf(piece.role);
-export const SQUARE_NAMES: SquareName[] = ['a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1',
+const SQUARE_NAMES: SquareName[] = ['a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1',
   'a2', 'b2', 'c2', 'd2', 'e2', 'f2', 'g2', 'h2',
   'a3', 'b3', 'c3', 'd3', 'e3', 'f3', 'g3', 'h3',
   'a4', 'b4', 'c4', 'd4', 'e4', 'f4', 'g4', 'h4',

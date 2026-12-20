@@ -33,6 +33,11 @@ jobs:
             echo "The release is tagged $GITHUB_REF_NAME but package.json is $version"
             exit 1
           fi
+      # The Rust core is built to WebAssembly on install (prepare)
+      - run: rustup target add wasm32-unknown-unknown && rustup component add clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
       # Builds too, as prepare runs on install
       - run: npm ci
       # prepublishOnly runs the tests, type check and lint first. Verbose, as npm only logs why it turned down the

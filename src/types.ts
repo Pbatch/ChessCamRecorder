@@ -8,24 +8,6 @@ export interface Roi {
 
 export type CornerName = "a8" | "h8" | "h1" | "a1";
 
-// The squares a move (or a move and its reply) changes, and the label each ends with
-export interface SquaresData {
-  from: number[],
-  to: number[],
-  targets: number[]
-}
-// One move: its UCI (e.g. e2e4, e7e8q, castling as the king's move), which tells moves apart, and its squares
-export interface MovesData extends SquaresData {
-  uci: string
-}
-// A first move, which is shown in the game so also has its SAN, and a reply to it with what the two change together.
-// Replies have no SAN, as working it out for every reply was most of the time spent making the pairs.
-export interface MovesPair {
-  move1: MovesData & { san: string },
-  move2: MovesData | null,
-  moves: SquaresData | null
-}
-
 export interface Game {
   // The position after the moves, as FEN
   fen: string,

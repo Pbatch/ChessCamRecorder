@@ -177,9 +177,17 @@ The chess rules are exported too: `Position` (legal moves, `play`, `isCheck`, `o
 
 ## Development
 
+The chess rules and the move tracking are written in Rust (`rust/core`) and run as WebAssembly (`rust/wasm` has the
+bindings). The module is built into `src/wasm/pkg` and inlined into the package as base64, so it loads synchronously
+and there is no extra file for an app to serve. The TypeScript in `src/` keeps the public API and runs the model,
+the camera and the recorder's loop. Building needs Rust with the WebAssembly target, and wasm-bindgen's CLI at the
+version `rust/wasm/Cargo.toml` pins:
+
 ```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
 npm install
-npm run check   # tests, types, lint
+npm run check   # tests (TypeScript and Rust), types, lint
 npm run build   # builds dist/
 ```
 

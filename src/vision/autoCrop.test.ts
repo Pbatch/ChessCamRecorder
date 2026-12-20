@@ -2,11 +2,20 @@ import { describe, expect, it } from "vitest";
 import { AutoCrop, LOST_MS, padBox } from "./autoCrop.js";
 import type { BoardFit } from "./board.js";
 
-const W = 1280, H = 720;
+const W = 1280;
+const H = 720;
 
 // A fit of a square board `size` wide with its top left at (x, y), good by default
-const boardAt = (x: number, y: number, size = 200, inliers = 64, sigma = 0.1): BoardFit =>
-  ({ corners: [[x, y], [x + size, y], [x + size, y + size], [x, y + size]], inliers, sigma });
+const boardAt = (x: number, y: number, size = 200, inliers = 64, sigma = 0.1): BoardFit => ({
+  corners: [
+    [x, y],
+    [x + size, y],
+    [x + size, y + size],
+    [x, y + size]
+  ],
+  inliers,
+  sigma
+});
 
 describe("AutoCrop", () => {
   it("crops to the board found in the whole frame, and doesn't use that read", () => {
@@ -105,7 +114,7 @@ describe("AutoCrop", () => {
       x: 10,
       y: 50,
       width: 780,
-      height: 380,
+      height: 380
     });
   });
 });

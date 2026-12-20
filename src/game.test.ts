@@ -20,7 +20,7 @@ describe("makeBoard", () => {
   it("records SAN for UCI moves", () => {
     const board = makeBoard(makeGame("1. e4 e5"));
     board.playUci("g1f3");
-    expect(board.history[board.history.length - 1].san).toBe("Nf3");
+    expect(board.history.at(-1)?.san).toBe("Nf3");
   });
 
   it("rejects malformed UCI and illegal SAN", () => {
@@ -52,15 +52,16 @@ describe("makeUpdatePayload", () => {
 });
 
 describe("makePgn", () => {
-  const roster = (result: string) => [
-    '[Event "?"]',
-    '[Site "?"]',
-    '[Date "????.??.??"]',
-    '[Round "?"]',
-    '[White "?"]',
-    '[Black "?"]',
-    `[Result "${result}"]`
-  ].join("\n");
+  const roster = (result: string) =>
+    [
+      '[Event "?"]',
+      '[Site "?"]',
+      '[Date "????.??.??"]',
+      '[Round "?"]',
+      '[White "?"]',
+      '[Black "?"]',
+      `[Result "${result}"]`
+    ].join("\n");
 
   it("writes the standard tags and move text", () => {
     expect(makePgn(makeGame("1. e4 e5"))).toBe(`${roster("*")}\n\n1. e4 e5 *\n`);
@@ -88,12 +89,10 @@ describe("makePgn", () => {
   });
 
   it("writes the time each move took, in whole seconds", () => {
-    const pgn = makePgn({ ...makeGame("1. e4 e5 2. Nf3"), times: [4400, 65600, 3725000] });
-    expect(pgn).toBe(`${roster("*")}\n\n1. e4 { [%emt 0:00:04] } e5 { [%emt 0:01:01] } ` +
-      "2. Nf3 { [%emt 1:00:59] } *\n");
+    const pgn = makePgn({ ...makeGame("1. e4 e5 2. Nf3"), times: [4400, 65_600, 3_725_000] });
+    expect(pgn).toBe(`${roster("*")}\n\n1. e4 { [%emt 0:00:04] } e5 { [%emt 0:01:01] } 2. Nf3 { [%emt 1:00:59] } *\n`);
   });
 });
-
 
 describe("updateTimes", () => {
   it("times only the new moves", () => {
@@ -109,8 +108,14 @@ describe("updateTimes", () => {
     // At 9s the tracker finds e5 was played instead of e6, seen 7s ago, and Nf3 8s ago: both before e4's 3s, so 3s
     const game = timedGame("1. e4 e6", [3000, 3000]);
     expect(updateTimes(game, "1. e4 e5 2. Nf3", 9000, [null, 7000, 8000])).toEqual([3000, 3000, 3000]);
-    expect(updateTimes(timedGame("1. e4 e5 2. Nf3", [3000, 3000, 3000]), "1. e4 e5 2. Nf3 Nc6", 12000,
-      [null, null, null, 1500])).toEqual([3000, 3000, 3000, 10500]);
+    expect(
+      updateTimes(timedGame("1. e4 e5 2. Nf3", [3000, 3000, 3000]), "1. e4 e5 2. Nf3 Nc6", 12_000, [
+        null,
+        null,
+        null,
+        1500
+      ])
+    ).toEqual([3000, 3000, 3000, 10_500]);
   });
 
   it("leaves the game untimed without an elapsed time", () => {

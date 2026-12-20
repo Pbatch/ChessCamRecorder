@@ -4,11 +4,16 @@
 import fs from "node:fs";
 import { PLAY_WEIGHTS } from "../src/vision/playWeights.ts";
 
-const names = fs.readFileSync(new URL("../rust/core/src/play.rs", import.meta.url), "utf8")
-  .match(/TENSOR_NAMES: \[&str; \d+\] = \[([^\]]*)\]/)[1].match(/"[^"]+"/g).map((name) => JSON.parse(name));
+const names = fs
+  .readFileSync(new URL("../rust/core/src/play.rs", import.meta.url), "utf8")
+  .match(/TENSOR_NAMES: \[&str; \d+\] = \[([^\]]*)\]/u)[1]
+  .match(/"[^"]+"/gu)
+  .map((name) => JSON.parse(name));
 const tensors = names.map((name) => Buffer.from(PLAY_WEIGHTS.tensors[name].data_b64, "base64"));
 const header = Buffer.alloc(4 * (1 + tensors.length));
 header.writeUInt32LE(tensors.length, 0);
 tensors.forEach((tensor, i) => header.writeUInt32LE(tensor.length / 4, 4 * (i + 1)));
 fs.writeFileSync(new URL("../rust/core/data/play_weights.bin", import.meta.url), Buffer.concat([header, ...tensors]));
-console.log(`${names.length} tensors, use_dt=${PLAY_WEIGHTS.use_dt} tau=${PLAY_WEIGHTS.default_tau} hold=${PLAY_WEIGHTS.default_hold}`);
+console.log(
+  `${names.length} tensors, use_dt=${PLAY_WEIGHTS.use_dt} tau=${PLAY_WEIGHTS.default_tau} hold=${PLAY_WEIGHTS.default_hold}`
+);

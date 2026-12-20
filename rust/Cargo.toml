@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "wasm"]
+members = ["core", "ffi", "wasm"]
 resolver = "2"
 
 [workspace.package]
@@ -10,8 +10,20 @@ license = "MIT"
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
 
-# The ports keep the TypeScript's indexed loops, so they read line for line against it
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+# Stops `unwrap_or_else(|| unreachable!())` standing in for `expect`
+unreachable = "warn"
+allow_attributes = "warn"
+# mul_add rounds once where JavaScript rounds twice, so it would change results that must match the browser's
+suboptimal_flops = "allow"
+# The ports keep the TypeScript's indexed loops, so they read line for line against it
 needless_range_loop = "allow"

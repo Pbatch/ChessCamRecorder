@@ -3,49 +3,70 @@
 use crate::board::Color;
 use crate::js;
 use crate::pgn::parse_move_text;
-use crate::position::{Move, Position, PositionError, parse_fen};
+use crate::position::{Move, Position, PositionError};
 use crate::san::{make_san, make_uci, parse_san, parse_uci};
 
+/// A move played
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
+    /// The move
     pub mv: Move,
+    /// The move in SAN
     pub san: String,
 }
 
+/// A game: its start position and the moves played from it
 #[derive(Clone, Debug)]
 pub struct GameBoard {
+    /// The start position, as FEN
     pub start: String,
+    /// The moves played, in order
     pub history: Vec<HistoryEntry>,
+    start_position: Position,
     position: Position,
 }
 
 impl GameBoard {
-    pub fn new(start: &str) -> Result<GameBoard, PositionError> {
-        Ok(GameBoard { start: start.to_string(), history: Vec::new(), position: Position::from_fen(start)? })
+    /// A game with no moves yet from a FEN
+    ///
+    /// # Errors
+    ///
+    /// If the FEN can't be read or isn't a legal position
+    pub fn new(start: &str) -> Result<Self, PositionError> {
+        let position = Position::from_fen(start)?;
+        Ok(Self { start: start.to_string(), history: Vec::new(), start_position: position.clone(), position })
     }
 
-    pub fn position(&self) -> &Position {
+    /// The position after the moves
+    #[must_use]
+    pub const fn position(&self) -> &Position {
         &self.position
     }
 
+    /// The position after the moves, as FEN
+    #[must_use]
     pub fn fen(&self) -> String {
         self.position.fen()
     }
 
     /// The last move in UCI, or "" before any move
+    #[must_use]
     pub fn last_move(&self) -> String {
         self.history.last().map_or(String::new(), |entry| make_uci(entry.mv))
     }
 
     /// Numbered SAN from the start position, e.g. "1... e5 2. Nf3"
+    #[must_use]
     pub fn moves(&self) -> String {
-        let mut pos = Position::from_fen(&self.start).expect("the start position was read before");
+        let mut pos = self.start_position.clone();
         let mut text = String::new();
         for (index, entry) in self.history.iter().enumerate() {
             if pos.turn == Color::White {
-                text.push_str(&format!("{}. ", js::int_string(pos.fullmoves)));
+                text += &js::int_string(pos.fullmoves);
+                text += ". ";
             } else if index == 0 {
-                text.push_str(&format!("{}... ", js::int_string(pos.fullmoves)));
+                text += &js::int_string(pos.fullmoves);
+                text += "... ";
             }
             text.push_str(&entry.san);
             text.push(' ');
@@ -60,6 +81,7 @@ impl GameBoard {
         Some(self.play(mv, san.to_string()))
     }
 
+    /// The move, or None if it is not legal here
     pub fn play_uci(&mut self, uci: &str) -> Option<Move> {
         let mv = parse_uci(uci)?;
         if !self.position.is_legal(mv) {
@@ -69,11 +91,12 @@ impl GameBoard {
         Some(self.play(mv, san))
     }
 
+    /// Takes back the last move, if any
     pub fn undo(&mut self) {
         if self.history.pop().is_none() {
             return;
         }
-        self.position = Position::from_fen(&self.start).expect("the start position was read before");
+        self.position = self.start_position.clone();
         for entry in &self.history {
             self.position.play(entry.mv);
         }
@@ -86,14 +109,16 @@ impl GameBoard {
     }
 
     /// The last one or two moves, numbered from the start position, e.g. "3...Nc6 4.Bb5"
+    #[must_use]
     pub fn move_text(&self) -> String {
-        let setup = parse_fen(&self.start).expect("the start position was read before");
-        let initial_ply = (setup.fullmoves - 1.0) * 2.0 + if setup.turn == Color::White { 0.0 } else { 1.0 };
+        let start = &self.start_position;
+        let initial_ply = (start.fullmoves - 1.0) * 2.0 + if start.turn == Color::White { 0.0 } else { 1.0 };
         let first_index = self.history.len().saturating_sub(2);
         self.history[first_index..]
             .iter()
             .enumerate()
             .map(|(offset, entry)| {
+                #[expect(clippy::cast_precision_loss, reason = "a game has far fewer than 2^52 moves")]
                 let ply = initial_ply + (first_index + offset) as f64;
                 let number = js::int_string((ply / 2.0).floor() + 1.0);
                 if ply % 2.0 == 0.0 {
@@ -111,6 +136,10 @@ impl GameBoard {
 
 /// The board for a game's start position and moves (numbered SAN, as a Game keeps them). Moves that are not legal are
 /// skipped.
+///
+/// # Errors
+///
+/// If the start FEN can't be read or isn't a legal position
 pub fn make_board(moves: &str, start: &str) -> Result<GameBoard, PositionError> {
     let mut board = GameBoard::new(start)?;
     for san in parse_move_text(moves) {

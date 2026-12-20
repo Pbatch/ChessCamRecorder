@@ -1,17 +1,21 @@
-//! Learned streaming play-mode move tracker (SymmetricSquareScorer + dt, 5,357 params). Runs a shared
+//! Learned streaming play-mode move tracker (`SymmetricSquareScorer` + dt, 5,357 params).
+//!
+//! Runs a shared
 //! per-(square, class) GRU continuously across frames and scores all legal moves with a piece-identity-invariant
 //! readout and leave-one-out competitor comparison.
 //!
-//! The TypeScript kept its state in Float32Arrays but computed in doubles, so this keeps f32 storage and computes in
+//! The TypeScript kept its state in `Float32Arrays` but computed in doubles, so this keeps f32 storage and computes in
 //! f64, rounding on each store, to give the same probabilities to the bit.
+#![expect(clippy::cast_possible_truncation, reason = "each store rounds to f32, as the TypeScript's Float32Arrays did")]
+#![expect(clippy::cast_precision_loss, reason = "counts of squares and moves are small")]
 
+use crate::beam::{TrackedGame, TrackedMove};
 use crate::board::Color;
 use crate::game_board::{GameBoard, make_board};
 use crate::js;
 use crate::labels::{EMPTY, FRAME_LEN, NUM_LABELS, labels_of};
 use crate::position::PositionError;
 use crate::san::make_san;
-use crate::beam::{TrackedGame, TrackedMove};
 
 const NUM_SQUARES: usize = 64;
 const EPS: f64 = 1e-6;
@@ -54,17 +58,20 @@ pub const TENSOR_NAMES: [&str; 26] = [
     "head.3.bias",
 ];
 
+/// The tracker's network
 #[derive(Clone, Debug)]
 pub struct PlayWeights {
+    /// Whether the cells take the time since the last frame as an input
     pub use_dt: bool,
-    /// The tensors, in TENSOR_NAMES order
+    /// The tensors, in `TENSOR_NAMES` order
     pub tensors: Vec<Vec<f32>>,
 }
 
 impl PlayWeights {
-    /// The weights play mode ships with (data/play_weights.bin, written from src/vision/playWeights.ts by
+    /// The weights play mode ships with (`data/play_weights.bin`, written from src/vision/playWeights.ts by
     /// scripts/export-play-weights.mjs)
-    pub fn default_weights() -> PlayWeights {
+    #[must_use]
+    pub fn default_weights() -> Self {
         static BYTES: &[u8] = include_bytes!("../data/play_weights.bin");
         let word = |i: usize| [BYTES[4 * i], BYTES[4 * i + 1], BYTES[4 * i + 2], BYTES[4 * i + 3]];
         let count = u32::from_le_bytes(word(0)) as usize;
@@ -77,18 +84,23 @@ impl PlayWeights {
                 tensor
             })
             .collect();
-        PlayWeights { use_dt: true, tensors }
+        Self { use_dt: true, tensors }
     }
 }
 
-/// Play mode's operating point: how sure it must be of a move (tau), and for how many more frames (hold)
+/// Play mode's operating point: how sure it must be of a move
 pub const DEFAULT_TAU: f64 = 0.95;
+/// and for how many more frames
 pub const DEFAULT_HOLD: u32 = 0;
 
-#[derive(Clone, Debug)]
+/// When the tracker plays a move
+#[derive(Clone, Copy, Debug)]
 pub struct PlayOptions {
+    /// The side the user plays, or None for whichever side is to move
     pub color: Option<Color>,
+    /// How sure the tracker must be of a move to play it
     pub tau: f64,
+    /// For how many more frames it must stay that sure
     pub hold: u32,
 }
 
@@ -104,9 +116,9 @@ struct Candidate {
 fn erf(x: f64) -> f64 {
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
     let ax = x.abs();
-    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let t = 1.0 / (1.0 + 0.327_591_1 * ax);
     let y = 1.0
-        - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592)
+        - ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736) * t + 0.254_829_592)
             * t
             * js::exp(-ax * ax);
     sign * y
@@ -120,8 +132,8 @@ fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + js::exp(-x))
 }
 
-/// A linear layer, then LayerNorm and GELU, from `inp` into `out[offset..offset + out_dim]`
-#[allow(clippy::too_many_arguments)]
+/// A linear layer, then `LayerNorm` and GELU, from `inp` into `out[offset..offset + out_dim]`
+#[expect(clippy::too_many_arguments, reason = "the layer's tensors and sizes, as the TypeScript passed them")]
 fn linear_layer_norm_gelu(
     inp: &[f32],
     in_dim: usize,
@@ -135,10 +147,10 @@ fn linear_layer_norm_gelu(
 ) {
     let mut mean = 0.0f64;
     for o in 0..out_dim {
-        let mut sum = b[o] as f64;
+        let mut sum = f64::from(b[o]);
         let row = o * in_dim;
         for i in 0..in_dim {
-            sum += w[row + i] as f64 * inp[i] as f64;
+            sum += f64::from(w[row + i]) * f64::from(inp[i]);
         }
         out[offset + o] = sum as f32;
         mean += sum;
@@ -146,12 +158,12 @@ fn linear_layer_norm_gelu(
     mean /= out_dim as f64;
     let mut variance = 0.0f64;
     for o in 0..out_dim {
-        let d = out[offset + o] as f64 - mean;
+        let d = f64::from(out[offset + o]) - mean;
         variance += d * d;
     }
     let inv_std = 1.0 / (variance / out_dim as f64 + LN_EPS).sqrt();
     for o in 0..out_dim {
-        let normed = (out[offset + o] as f64 - mean) * inv_std * ln_w[o] as f64 + ln_b[o] as f64;
+        let normed = (f64::from(out[offset + o]) - mean) * inv_std * f64::from(ln_w[o]) + f64::from(ln_b[o]);
         out[offset + o] = gelu(normed) as f32;
     }
 }
@@ -161,6 +173,7 @@ fn log_eps(p: f64) -> f64 {
     js::ln(js::max(p, EPS))
 }
 
+/// Plays the user's move once it is certain, for play mode
 pub struct PlayTracker {
     weights: PlayWeights,
     color: Option<Color>,
@@ -182,8 +195,10 @@ pub struct PlayTracker {
 }
 
 impl PlayTracker {
-    pub fn new(weights: PlayWeights, options: PlayOptions) -> PlayTracker {
-        PlayTracker {
+    /// A tracker that starts from the game of its first frame
+    #[must_use]
+    pub fn new(weights: PlayWeights, options: PlayOptions) -> Self {
+        Self {
             weights,
             color: options.color,
             tau: options.tau,
@@ -206,10 +221,12 @@ impl PlayTracker {
         &self.weights.tensors[index]
     }
 
-    pub fn set_color(&mut self, color: Option<Color>) {
+    /// The side the user plays, or None for whichever side is to move
+    pub const fn set_color(&mut self, color: Option<Color>) {
         self.color = color;
     }
 
+    /// Forgets every frame, and starts again from the game of the next
     pub fn reset(&mut self) {
         self.h_cell.fill(0.0);
         self.last_time_ms = None;
@@ -219,7 +236,18 @@ impl PlayTracker {
         self.streak_san = None;
     }
 
-    pub fn update(&mut self, update: &[f64], now: f64, game: TrackedGame) -> Result<Option<TrackedMove>, PositionError> {
+    /// `update` is a 64x13 frame in square order, `now` its time in ms, and `game` the game as it is now. Returns the
+    /// game with the user's move, once the tracker is sure of it.
+    ///
+    /// # Errors
+    ///
+    /// If the game's start FEN can't be read or isn't a legal position
+    pub fn update(
+        &mut self,
+        update: &[f64],
+        now: f64,
+        game: TrackedGame,
+    ) -> Result<Option<TrackedMove>, PositionError> {
         if self.known_moves.is_none() || game.start != self.start_fen || self.known_moves.as_deref() != Some(game.moves)
         {
             self.restart(&game)?;
@@ -259,7 +287,7 @@ impl PlayTracker {
                 best = i;
             }
         }
-        if (probs[best] as f64) < self.tau {
+        if f64::from(probs[best]) < self.tau {
             self.streak = 0;
             self.streak_san = None;
             return Ok(None);
@@ -282,6 +310,7 @@ impl PlayTracker {
         Ok(Some(TrackedMove { board, times }))
     }
 
+    #[expect(clippy::similar_names, reason = "gi and gh, the GRU's input and hidden gates, as PyTorch names them")]
     fn step_cells(&mut self, update: &[f64], dt: f64) {
         let in_dim = if self.weights.use_dt { 3 } else { 2 };
         let use_dt = self.weights.use_dt;
@@ -299,36 +328,40 @@ impl PlayTracker {
                 let lp = log_eps(p);
                 for d in 0..D_CELL {
                     let w_off = d * in_dim;
-                    let mut v = cell_in_b[d] as f64 + cell_in_w[w_off] as f64 * p + cell_in_w[w_off + 1] as f64 * lp;
+                    let mut v = f64::from(cell_in_b[d])
+                        + f64::from(cell_in_w[w_off]) * p
+                        + f64::from(cell_in_w[w_off + 1]) * lp;
                     if use_dt {
-                        v += cell_in_w[w_off + 2] as f64 * dt;
+                        v += f64::from(cell_in_w[w_off + 2]) * dt;
                     }
                     x_cell[d] = gelu(v) as f32;
                 }
 
                 let h_off = (sq * NUM_LABELS + lbl) * D_CELL;
                 for g in 0..3 * D_CELL {
-                    let mut si = gru_bih[g] as f64;
-                    let mut sh = gru_bhh[g] as f64;
+                    let mut si = f64::from(gru_bih[g]);
+                    let mut sh = f64::from(gru_bhh[g]);
                     let r_off = g * D_CELL;
                     for k in 0..D_CELL {
-                        si += gru_wih[r_off + k] as f64 * x_cell[k] as f64;
-                        sh += gru_whh[r_off + k] as f64 * h_cell[h_off + k] as f64;
+                        si += f64::from(gru_wih[r_off + k]) * f64::from(x_cell[k]);
+                        sh += f64::from(gru_whh[r_off + k]) * f64::from(h_cell[h_off + k]);
                     }
                     gi[g] = si as f32;
                     gh[g] = sh as f32;
                 }
 
                 for d in 0..D_CELL {
-                    let r = sigmoid(gi[d] as f64 + gh[d] as f64);
-                    let z = sigmoid(gi[D_CELL + d] as f64 + gh[D_CELL + d] as f64);
-                    let n = js::tanh(gi[2 * D_CELL + d] as f64 + r * gh[2 * D_CELL + d] as f64);
-                    h_cell[h_off + d] = ((1.0 - z) * n + z * h_cell[h_off + d] as f64) as f32;
+                    let r = sigmoid(f64::from(gi[d]) + f64::from(gh[d]));
+                    let z = sigmoid(f64::from(gi[D_CELL + d]) + f64::from(gh[D_CELL + d]));
+                    let n = js::tanh(f64::from(gi[2 * D_CELL + d]) + r * f64::from(gh[2 * D_CELL + d]));
+                    h_cell[h_off + d] = ((1.0 - z) * n + z * f64::from(h_cell[h_off + d])) as f32;
                 }
             }
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "keeps the TypeScript's forward pass line for line")]
+    #[expect(clippy::similar_names, reason = "p_ and lp_ are a probability and its log")]
     fn score_candidates(&self, update: &[f64]) -> Vec<f32> {
         let h_cell = &self.h_cell;
         let root = &self.root;
@@ -366,15 +399,15 @@ impl PlayTracker {
                 D_SQ,
             );
             for d in 0..D_SQ {
-                sq_sum_all[d] = (sq_sum_all[d] as f64 + sq_state[s_off + d] as f64) as f32;
+                sq_sum_all[d] = (f64::from(sq_sum_all[d]) + f64::from(sq_state[s_off + d])) as f32;
             }
             let o_off = sq * D_OTHER;
             let (other_w, other_b) = (self.t(10), self.t(11));
             for o in 0..D_OTHER {
-                let mut sum = other_b[o] as f64;
+                let mut sum = f64::from(other_b[o]);
                 let w_off = o * D_SQ;
                 for d in 0..D_SQ {
-                    sum += other_w[w_off + d] as f64 * sq_state[s_off + d] as f64;
+                    sum += f64::from(other_w[w_off + d]) * f64::from(sq_state[s_off + d]);
                 }
                 other_feat[o_off + o] = sum as f32;
             }
@@ -412,7 +445,7 @@ impl PlayTracker {
                     chg_in[2 * D_CELL + 2] = p_root as f32;
                     chg_in[2 * D_CELL + 3] = lp_root as f32;
                     chg_in[2 * D_CELL + 4] = (lp_after - lp_root) as f32;
-                    chg_in[2 * D_CELL + 5] = if lbl as u8 == EMPTY { 1.0 } else { 0.0 };
+                    chg_in[2 * D_CELL + 5] = if lbl == usize::from(EMPTY) { 1.0 } else { 0.0 };
 
                     linear_layer_norm_gelu(
                         &chg_in,
@@ -426,19 +459,19 @@ impl PlayTracker {
                         D_CHG,
                     );
                     for d in 0..D_CHG {
-                        chg_mean[d] = (chg_mean[d] as f64 + chg_out[d] as f64) as f32;
+                        chg_mean[d] = (f64::from(chg_mean[d]) + f64::from(chg_out[d])) as f32;
                         if chg_out[d] < chg_min[d] {
                             chg_min[d] = chg_out[d];
                         }
                     }
                     let s_off = sq * D_SQ;
                     for d in 0..D_SQ {
-                        chg_sq_sum[d] = (chg_sq_sum[d] as f64 + sq_state[s_off + d] as f64) as f32;
+                        chg_sq_sum[d] = (f64::from(chg_sq_sum[d]) + f64::from(sq_state[s_off + d])) as f32;
                     }
                 }
                 let inv_m = 1.0 / m as f64;
                 for d in 0..D_CHG {
-                    chg_mean[d] = (chg_mean[d] as f64 * inv_m) as f32;
+                    chg_mean[d] = (f64::from(chg_mean[d]) * inv_m) as f32;
                 }
             } else {
                 chg_min.fill(0.0);
@@ -455,14 +488,14 @@ impl PlayTracker {
             }
             let inv_other = 1.0 / js::max((NUM_SQUARES - m) as f64, 1.0);
             for d in 0..D_SQ {
-                cand_in[off] = ((sq_sum_all[d] as f64 - chg_sq_sum[d] as f64) * inv_other) as f32;
+                cand_in[off] = ((f64::from(sq_sum_all[d]) - f64::from(chg_sq_sum[d])) * inv_other) as f32;
                 off += 1;
             }
             for o in 0..D_OTHER {
                 let mut best = -1e9f64;
                 for sq in 0..NUM_SQUARES {
                     if !cand.sq.contains(&sq) {
-                        let v = other_feat[sq * D_OTHER + o] as f64;
+                        let v = f64::from(other_feat[sq * D_OTHER + o]);
                         if v > best {
                             best = v;
                         }
@@ -498,7 +531,7 @@ impl PlayTracker {
             let base = c * D_CAND;
             for d in 0..D_CAND {
                 let v = cand_h[base + d];
-                c_mean[d] = (c_mean[d] as f64 + v as f64) as f32;
+                c_mean[d] = (f64::from(c_mean[d]) + f64::from(v)) as f32;
                 if v > top1_val[d] {
                     top2_val[d] = top1_val[d];
                     top1_val[d] = v;
@@ -509,8 +542,8 @@ impl PlayTracker {
             }
         }
         let inv_c = 1.0 / c_count as f64;
-        for value in c_mean.iter_mut() {
-            *value = (*value as f64 * inv_c) as f32;
+        for value in &mut c_mean {
+            *value = (f64::from(*value) * inv_c) as f32;
         }
 
         let (head3_w, head3_b) = (self.t(24), self.t(25));
@@ -536,9 +569,9 @@ impl PlayTracker {
                 0,
                 D_HEAD,
             );
-            let mut logit = head3_b[0] as f64;
+            let mut logit = f64::from(head3_b[0]);
             for d in 0..D_HEAD {
-                logit += head3_w[d] as f64 * head_hidden[d] as f64;
+                logit += f64::from(head3_w[d]) * f64::from(head_hidden[d]);
             }
             logits[c] = logit as f32;
             if logit > max_logit {
@@ -549,12 +582,12 @@ impl PlayTracker {
         let mut probs = vec![0.0f32; c_count];
         let mut sum_exp = 0.0f64;
         for c in 0..c_count {
-            let e = js::exp(logits[c] as f64 - max_logit);
+            let e = js::exp(f64::from(logits[c]) - max_logit);
             probs[c] = e as f32;
             sum_exp += e;
         }
-        for p in probs.iter_mut() {
-            *p = (*p as f64 / sum_exp) as f32;
+        for p in &mut probs {
+            *p = (f64::from(*p) / sum_exp) as f32;
         }
         probs
     }
@@ -611,6 +644,7 @@ impl PlayTracker {
 }
 
 /// Checks a frame is the right size for the trackers
-pub fn is_frame(update: &[f64]) -> bool {
+#[must_use]
+pub const fn is_frame(update: &[f64]) -> bool {
     update.len() == FRAME_LEN
 }

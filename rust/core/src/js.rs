@@ -1,9 +1,13 @@
-//! JavaScript's maths, where Rust's differs, so results match what the TypeScript computed in V8. The transcendental
+//! JavaScript's maths, where Rust's differs, so results match what the TypeScript computed in V8.
+//!
+//! The transcendental
 //! functions come from the libm crate (FreeBSD msun, i.e. fdlibm, as V8 uses) on every platform, rather than from
 //! whatever C library a native build links.
+#![expect(clippy::float_cmp, reason = "JavaScript compares numbers exactly")]
 
-/// Math.max(a, b): NaN if either is NaN (f64::max would return the other)
+/// Math.max(a, b): NaN if either is NaN (`f64::max` would return the other)
 #[inline]
+#[must_use]
 pub fn max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -16,6 +20,7 @@ pub fn max(a: f64, b: f64) -> f64 {
 
 /// Math.min(a, b)
 #[inline]
+#[must_use]
 pub fn min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -26,33 +31,44 @@ pub fn min(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Math.exp
 #[inline]
+#[must_use]
 pub fn exp(x: f64) -> f64 {
     libm::exp(x)
 }
 
+/// Math.log
 #[inline]
+#[must_use]
 pub fn ln(x: f64) -> f64 {
     libm::log(x)
 }
 
+/// Math.tanh
 #[inline]
+#[must_use]
 pub fn tanh(x: f64) -> f64 {
     libm::tanh(x)
 }
 
+/// Math.pow (and `**`)
 #[inline]
+#[must_use]
 pub fn pow(x: f64, y: f64) -> f64 {
     libm::pow(x, y)
 }
 
+/// Math.atan2
 #[inline]
+#[must_use]
 pub fn atan2(y: f64, x: f64) -> f64 {
     libm::atan2(y, x)
 }
 
 /// Math.round: halves round up, towards +Infinity
 #[inline]
+#[must_use]
 pub fn round(x: f64) -> f64 {
     if !x.is_finite() {
         return x;
@@ -63,6 +79,7 @@ pub fn round(x: f64) -> f64 {
 
 /// Math.sign
 #[inline]
+#[must_use]
 pub fn sign(x: f64) -> f64 {
     if x.is_nan() || x == 0.0 {
         x
@@ -75,11 +92,13 @@ pub fn sign(x: f64) -> f64 {
 
 /// `x || fallback` for a number: the fallback for 0 and NaN
 #[inline]
+#[must_use]
 pub fn or(x: f64, fallback: f64) -> f64 {
     if x == 0.0 || x.is_nan() { fallback } else { x }
 }
 
 /// Math.hypot(x, y) as V8 computes it: normalised by the larger, with Kahan summation
+#[must_use]
 pub fn hypot(x: f64, y: f64) -> f64 {
     let values = [x, y];
     let mut abs = [0.0f64; 2];
@@ -117,6 +136,8 @@ pub fn hypot(x: f64, y: f64) -> f64 {
 }
 
 /// A whole number as JavaScript writes it, e.g. in a FEN or move numbers
+#[must_use]
+#[expect(clippy::cast_possible_truncation, reason = "a whole number below 1e21 fits in an i128")]
 pub fn int_string(x: f64) -> String {
     if x == 0.0 {
         "0".to_string()
@@ -128,6 +149,7 @@ pub fn int_string(x: f64) -> String {
 }
 
 /// Number(text) for the move counters of a FEN, which must then be whole: NaN for what JavaScript can't read
+#[must_use]
 pub fn number(text: &str) -> f64 {
     let t = text.trim();
     match t {
@@ -151,7 +173,7 @@ mod tests {
     fn rounds_halves_up() {
         assert_eq!(round(2.5), 3.0);
         assert_eq!(round(-2.5), -2.0);
-        assert_eq!(round(0.49999999999999994), 0.0);
+        assert_eq!(round(0.499_999_999_999_999_94), 0.0);
     }
 
     #[test]

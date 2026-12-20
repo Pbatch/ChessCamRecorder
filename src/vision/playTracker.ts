@@ -15,7 +15,7 @@ export const DEFAULT_PLAY_OPTIONS: PlayOptions = {
   color: null,
   tau: PLAY_WEIGHTS.default_tau,
   hold: PLAY_WEIGHTS.default_hold,
-  weights: PLAY_WEIGHTS,
+  weights: PLAY_WEIGHTS
 };
 
 const decodeBase64F32 = (b64: string): Float32Array => {
@@ -34,8 +34,8 @@ const decodeBase64F32 = (b64: string): Float32Array => {
 
 // The weights as the core takes them: every tensor, in its order, end to end, and each one's length
 interface DecodedWeights {
-  data: Float32Array,
-  lengths: Uint32Array
+  data: Float32Array;
+  lengths: Uint32Array;
 }
 
 // Decoded once per set of weights, as a tracker is made for every new game
@@ -59,7 +59,7 @@ export const decodeWeights = (weights: PlayWeights): DecodedWeights => {
   return out;
 };
 
-const colorCode = (color: Color | null): number => (color === null) ? -1 : (color === "white") ? 0 : 1;
+const colorCode = (color: Color | null): number => (color === null ? -1 : color === "white" ? 0 : 1);
 
 /**
  * Learned streaming play-mode move tracker (SymmetricSquareScorer + dt, 5,357 params).
@@ -72,9 +72,10 @@ export class PlayTracker implements MoveTracker {
   constructor(options: Partial<PlayOptions> = {}) {
     const opts = { ...DEFAULT_PLAY_OPTIONS, ...options };
     // The core has the default weights built in
-    const { data, lengths } = (opts.weights === PLAY_WEIGHTS) ? NO_WEIGHTS : decodeWeights(opts.weights);
-    this.#tracker = core.call(() => new core.WasmPlayTracker(colorCode(opts.color), opts.tau, opts.hold,
-      opts.weights.use_dt, data, lengths));
+    const { data, lengths } = opts.weights === PLAY_WEIGHTS ? NO_WEIGHTS : decodeWeights(opts.weights);
+    this.#tracker = core.call(
+      () => new core.WasmPlayTracker(colorCode(opts.color), opts.tau, opts.hold, opts.weights.use_dt, data, lengths)
+    );
   }
 
   setColor(color: Color | null): void {

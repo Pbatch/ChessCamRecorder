@@ -1,0 +1,27 @@
+[package]
+name = "chesscam-ffi"
+version = "0.1.0"
+description = "Kotlin and Swift bindings of chesscam-core, through UniFFI, for native ChessCam apps"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "chesscam_ffi"
+# cdylib for Android (and the JVM, in tests), staticlib for Apple's XCFramework
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[[bin]]
+# Writes the Kotlin and Swift: cargo run -p chesscam-ffi --features cli --bin uniffi-bindgen -- generate ...
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+chesscam-core = { path = "../core" }
+uniffi = "0.33"
+
+[lints]
+workspace = true

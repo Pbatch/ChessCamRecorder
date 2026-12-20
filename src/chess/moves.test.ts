@@ -16,7 +16,7 @@ describe("getMoveText", () => {
     ["1... e5", blackToMove, "1...e5"],
     ["1... e5 2. Nf3", blackToMove, "1...e5 2.Nf3"],
     ["1... e5 2. Nf3 Nc6", blackToMove, "2.Nf3 Nc6"],
-    ["20. Kf2", "4k3/8/8/8/8/8/8/4K3 w - - 0 20", "20.Kf2"],
+    ["20. Kf2", "4k3/8/8/8/8/8/8/4K3 w - - 0 20", "20.Kf2"]
   ])("shows %s from %s as %s", (moves, start, expected) => {
     expect(getMoveText(makeBoard(makeGame(moves, start || undefined)))).toBe(expected);
   });

@@ -8,25 +8,35 @@ use crate::san::{make_san, make_uci};
 /// The squares a move (or a move and its reply) changes, and the label each ends with
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SquaresData {
+    /// The squares left empty
     pub from: Vec<Square>,
+    /// The squares filled, in step with `targets`
     pub to: Vec<Square>,
+    /// The label each of `to` ends with
     pub targets: Vec<u8>,
 }
 
 /// One move: its UCI, which tells moves apart, and its squares
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MovesData {
+    /// The move in UCI
     pub uci: String,
+    /// The squares it changes
     pub squares: SquaresData,
 }
 
-/// A first move, with its SAN, and a reply to it with what the two change together. Replies have no SAN, as working
-/// it out for every reply was most of the time spent making the pairs.
+/// A first move, with its SAN, and a reply to it with what the two change together.
+///
+/// Replies have no SAN, as working it out for every reply was most of the time spent making the pairs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MovesPair {
+    /// The first move
     pub move1: MovesData,
+    /// The first move in SAN
     pub san1: String,
+    /// The reply, or None for the first move alone
     pub move2: Option<MovesData>,
+    /// What the move and the reply change together, with the reply
     pub moves: Option<SquaresData>,
 }
 
@@ -34,11 +44,11 @@ fn get_data(pos: &Position, mv: Move) -> MovesData {
     let mut from = vec![mv.from];
     let mut to = vec![mv.to];
     let piece = pos.board.get(mv.from);
-    let target_role = mv.promotion.or(piece.map(|(role, _)| role)).unwrap_or(Role::Pawn);
+    let target_role = mv.promotion.or_else(|| piece.map(|(role, _)| role)).unwrap_or(Role::Pawn);
     let mut targets = vec![piece_to_label(target_role, pos.turn)];
     let role = piece.map(|(role, _)| role);
 
-    if role == Some(Role::King) && (mv.to as i16 - mv.from as i16).abs() == 2 {
+    if role == Some(Role::King) && (i16::from(mv.to) - i16::from(mv.from)).abs() == 2 {
         // The rook's squares when castling
         let rook = match make_square(mv.to).as_str() {
             "g1" => Some((7, 5, piece_to_label(Role::Rook, crate::Color::White))),
@@ -79,6 +89,8 @@ fn combine_data(move1: &SquaresData, move2: &SquaresData) -> SquaresData {
     SquaresData { from, to, targets }
 }
 
+/// Each legal move from the position paired with each legal reply, or alone when it has none
+#[must_use]
 pub fn get_moves_pairs(position: &Position) -> Vec<MovesPair> {
     let mut pairs = Vec::new();
     for move1 in position.legal_moves() {
@@ -139,7 +151,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             pair.moves,
-            Some(SquaresData { from: vec![sq("e2"), sq("d7")], to: vec![sq("e4"), sq("d5")], targets: vec![label('P'), label('p')] })
+            Some(SquaresData {
+                from: vec![sq("e2"), sq("d7")],
+                to: vec![sq("e4"), sq("d5")],
+                targets: vec![label('P'), label('p')]
+            })
         );
     }
 
@@ -149,13 +165,20 @@ mod tests {
         assert_eq!(pair.move1.uci, "e1g1");
         assert_eq!(
             pair.move1.squares,
-            SquaresData { from: vec![sq("e1"), sq("h1")], to: vec![sq("g1"), sq("f1")], targets: vec![label('K'), label('R')] }
+            SquaresData {
+                from: vec![sq("e1"), sq("h1")],
+                to: vec![sq("g1"), sq("f1")],
+                targets: vec![label('K'), label('R')]
+            }
         );
     }
 
     #[test]
     fn includes_the_captured_pawn_for_en_passant() {
-        assert_eq!(first_move("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "exd6").move1.squares.from, vec![sq("e5"), sq("d5")]);
+        assert_eq!(
+            first_move("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "exd6").move1.squares.from,
+            vec![sq("e5"), sq("d5")]
+        );
     }
 
     #[test]

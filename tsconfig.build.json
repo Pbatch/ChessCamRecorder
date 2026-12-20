@@ -10,8 +10,5 @@
     "types": [],
     "inlineSources": true
   },
-  "exclude": [
-    "src/**/*.test.ts",
-    "src/test"
-  ]
+  "exclude": ["src/**/*.test.ts", "src/test"]
 }

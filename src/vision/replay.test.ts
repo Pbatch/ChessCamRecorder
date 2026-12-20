@@ -57,12 +57,15 @@ describe("replayPlay", () => {
   const truth = ["e4", "e5", "Nf3", "Nc6"];
   const truthTimes = [3, 6, 9, 12];
   const probs = gameVideo(truth, truthTimes, 16);
-  const accepted = (sends: { ply: number, san: string, accepted: boolean }[]) =>
+  const accepted = (sends: { ply: number; san: string; accepted: boolean }[]) =>
     sends.filter((send) => send.accepted).map(({ ply, san }) => [ply, san]);
 
   it("as White, sends each move, and gets each reply after it and before the board shows it", () => {
     const { sends, received } = replayPlay(probs, FPS, { color: "white", truth, truthTimes });
-    expect(sends.map(({ ply, san, accepted }) => [ply, san, accepted])).toEqual([[0, "e4", true], [2, "Nf3", true]]);
+    expect(sends.map(({ ply, san, accepted }) => [ply, san, accepted])).toEqual([
+      [0, "e4", true],
+      [2, "Nf3", true]
+    ]);
     expect(received[0]).toBeNull();
     expect(received[1]).toBeGreaterThanOrEqual(sends[0].time);
     expect(received[1]).toBeLessThan(6);
@@ -71,14 +74,21 @@ describe("replayPlay", () => {
   it("as Black, gets the first move from Lichess before the board shows it", () => {
     const { sends, received } = replayPlay(probs, FPS, { color: "black", truth, truthTimes });
     expect(received[0]).toBe(1);
-    expect(accepted(sends)).toEqual([[1, "e5"], [3, "Nc6"]]);
+    expect(accepted(sends)).toEqual([
+      [1, "e5"],
+      [3, "Nc6"]
+    ]);
   });
 
   it("goes on without a move the board never shows, once it shows the reply", () => {
     // 2. Nf3 and 2... Nc6 appear on the board together at 12s, before Lichess has Nf3
     const moves = [...truth, "Bc4"];
     const together = gameVideo(["e4", "e5", "Nf3", "Nc6", "Bc4"], [3, 6, 12, 12, 15], 19);
-    const { sends, received } = replayPlay(together, FPS, { color: "white", truth: moves, truthTimes: [3, 6, 12, 12, 15] });
+    const { sends, received } = replayPlay(together, FPS, {
+      color: "white",
+      truth: moves,
+      truthTimes: [3, 6, 12, 12, 15]
+    });
     expect(accepted(sends)).toContainEqual([0, "e4"]);
     expect(accepted(sends)).toContainEqual([4, "Bc4"]);
     expect(accepted(sends).map(([ply]) => ply)).not.toContain(2);
@@ -91,9 +101,14 @@ describe("replayPlay", () => {
     const times = [4, 8, 12, 16, 20, 24, 28, 32, 36, 50, 54];
     const slow = gameVideo(game, times, 58);
     // Record mode's beam doesn't follow a board a move behind
-    const run = (tracker: BeamTracker | PlayTracker) => replayPlay(slow, FPS, {
-      color: "white", truth: game, truthTimes: times, lead: 10, tracker
-    });
+    const run = (tracker: BeamTracker | PlayTracker) =>
+      replayPlay(slow, FPS, {
+        color: "white",
+        truth: game,
+        truthTimes: times,
+        lead: 10,
+        tracker
+      });
     // The beam explains the knight still on b8 as 6. Bb8 Nxb8, so 6. e4 can't follow
     const eager = run(new BeamTracker()).sends.filter(({ ply }) => ply >= 10);
     expect(eager.filter(({ accepted, san }) => accepted && san === "e4")).toEqual([]);

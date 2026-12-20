@@ -1,7 +1,10 @@
 import { decodeMove, type Move, Position } from "../rules/position.js";
 import * as core from "../wasm/core.js";
 
-type HistoryEntry = { move: Move; san: string };
+interface HistoryEntry {
+  move: Move;
+  san: string;
+}
 
 // A board the core made, for the constructor to take instead of making one
 let adopted: core.WasmGameBoard | null = null;
@@ -10,7 +13,7 @@ let adopted: core.WasmGameBoard | null = null;
 export const wrapBoard = (board: core.WasmGameBoard): GameBoard => {
   adopted = board;
   return new GameBoard("");
-}
+};
 
 // A game from its start position, keeping the moves played so they can be numbered and undone. It is held by the
 // core: `position` and `history` are copies.
@@ -78,5 +81,5 @@ export class GameBoard {
 }
 
 // The board for a game's start position and moves (numbered SAN, as a Game keeps them)
-export const makeBoard = (game: { moves: string, start: string }): GameBoard =>
+export const makeBoard = (game: { moves: string; start: string }): GameBoard =>
   wrapBoard(core.call(() => core.WasmGameBoard.makeBoard(game.moves, game.start)));

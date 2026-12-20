@@ -8,13 +8,17 @@ import { makeClock, parseMoveText } from "./pgn.js";
 // A move from UCI the test knows is well formed
 const uci = (text: string): Move => {
   const move = parseUci(text);
-  if (move === undefined) throw new Error(`Bad UCI: ${text}`);
+  if (move === undefined) {
+    throw new Error(`Bad UCI: ${text}`);
+  }
   return move;
-}
+};
 
 const perft = (pos: Position, depth: number): number => {
   const moves = pos.legalMoves();
-  if (depth === 1) return moves.length;
+  if (depth === 1) {
+    return moves.length;
+  }
   let total = 0;
   for (const move of moves) {
     const next = pos.clone();
@@ -22,16 +26,16 @@ const perft = (pos: Position, depth: number): number => {
     total += perft(next, depth - 1);
   }
   return total;
-}
+};
 
 // From the Chess Programming Wiki's perft results, to depths that run in a few seconds
 const PERFT: [string, string, number[]][] = [
-  ["start", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", [20, 400, 8902, 197281]],
-  ["kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", [48, 2039, 97862]],
-  ["position 3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", [14, 191, 2812, 43238]],
+  ["start", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", [20, 400, 8902, 197_281]],
+  ["kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", [48, 2039, 97_862]],
+  ["position 3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", [14, 191, 2812, 43_238]],
   ["position 4", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", [6, 264, 9467]],
   ["position 4 mirrored", "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1", [6, 264, 9467]],
-  ["position 5", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", [44, 1486, 62379]]
+  ["position 5", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", [44, 1486, 62_379]]
 ];
 
 describe("perft", () => {
@@ -54,9 +58,16 @@ describe("FEN", () => {
     expect(makeFen(parseFen("8/8/8/8/8/8/8/K6k"))).toBe("8/8/8/8/8/8/8/K6k w - - 0 1");
   });
 
-  it.each(["", "8/8/8/8/8/8/8 w - - 0 1", "9/8/8/8/8/8/8/8 w - - 0 1", "8/8/8/8/8/8/8/8 x - - 0 1",
-    "8/8/8/8/8/8/8/8 w KX - 0 1", "8/8/8/8/8/8/8/8 w - e9 0 1", "8/8/8/8/8/8/8/8 w - - -1 1",
-    "8/8/8/8/8/8/8/8 w - - 0 0"])("refuses %j", (fen) => {
+  it.each([
+    "",
+    "8/8/8/8/8/8/8 w - - 0 1",
+    "9/8/8/8/8/8/8/8 w - - 0 1",
+    "8/8/8/8/8/8/8/8 x - - 0 1",
+    "8/8/8/8/8/8/8/8 w KX - 0 1",
+    "8/8/8/8/8/8/8/8 w - e9 0 1",
+    "8/8/8/8/8/8/8/8 w - - -1 1",
+    "8/8/8/8/8/8/8/8 w - - 0 0"
+  ])("refuses %j", (fen) => {
     expect(() => parseFen(fen)).toThrow();
   });
 
@@ -130,8 +141,13 @@ describe("UCI", () => {
 
 describe("parseMoveText", () => {
   it("reads the SAN from move text", () => {
-    expect(parseMoveText("1. e4 e5 2.Nf3 {a comment} (2. Nc3 (2. f4)) Nc6 $1 3... Bb5 *")).toEqual(
-      ["e4", "e5", "Nf3", "Nc6", "Bb5"]);
+    expect(parseMoveText("1. e4 e5 2.Nf3 {a comment} (2. Nc3 (2. f4)) Nc6 $1 3... Bb5 *")).toEqual([
+      "e4",
+      "e5",
+      "Nf3",
+      "Nc6",
+      "Bb5"
+    ]);
     expect(parseMoveText("1... e5 2. Nf3 1-0")).toEqual(["e5", "Nf3"]);
     expect(parseMoveText("")).toEqual([]);
   });

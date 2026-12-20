@@ -20,7 +20,7 @@ export const LOST_MS: number = SETTINGS[2];
 const toRoi = (values: ArrayLike<number>): Roi => ({ x: values[0], y: values[1], width: values[2], height: values[3] });
 
 const fitArray = (fit: BoardFit | null): Float64Array | undefined =>
-  (fit === null) ? undefined : Float64Array.from([...fit.corners.flat(), fit.inliers, fit.sigma]);
+  fit === null ? undefined : Float64Array.from([...fit.corners.flat(), fit.inliers, fit.sigma]);
 
 export const padBox = (box: Roi, pad: number = PAD, topWidthPad: number = TOP_WIDTH_PAD): Roi =>
   toRoi(core.padBox(box.x, box.y, box.width, box.height, pad, topWidthPad));
@@ -46,7 +46,7 @@ export class AutoCrop {
   // to update, as a board fitted from the whole frame is too small to place the crop well.
   propose(fit: BoardFit | null, width: number, height: number): Roi | null {
     const roi = this.#crop.propose(fitArray(fit), width, height);
-    return (roi === undefined) ? null : toRoi(roi);
+    return roi === undefined ? null : toRoi(roi);
   }
 
   // Takes the board fitted to a read of `this.roi` (or of the whole frame, while it is null) at time `now` in ms, in a

@@ -8,19 +8,21 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const video = $<HTMLVideoElement>("video");
 const status = $("status");
 const roiParam = params.get("roi")?.split(",").map(Number);
-const roi: Roi | null = (roiParam?.length === 4) ? { x: roiParam[0], y: roiParam[1], width: roiParam[2],
-  height: roiParam[3] } : null;
+const roi: Roi | null =
+  roiParam?.length === 4 ? { x: roiParam[0], y: roiParam[1], width: roiParam[2], height: roiParam[3] } : null;
 
 const model = await loadModel({ wasmUrl: params.get("wasm") ?? undefined });
 status.textContent = "Model loaded";
 
 const recorder: Recorder = createRecorder({
-  model, video, roi,
+  model,
+  video,
+  roi,
   onUpdate: (game) => {
     $("moves").textContent = game.moves;
   },
   onFps: (fps) => {
-    status.textContent = (fps === null) ? "Paused" : `Recording, ${fps.toFixed(1)} frames a second`;
+    status.textContent = fps === null ? "Paused" : `Recording, ${fps.toFixed(1)} frames a second`;
   },
   onError: (error) => {
     status.textContent = `${error.code}: ${error.message}`;
@@ -52,7 +54,11 @@ $("start").onclick = () => {
 $("end").onclick = () => {
   recorder.pause();
   video.pause();
-  $("pgn").textContent = recorder.pgn({ White: "White", Black: "Black", Date: new Date().toISOString().slice(0, 10).replaceAll("-", ".") });
+  $("pgn").textContent = recorder.pgn({
+    White: "White",
+    Black: "Black",
+    Date: new Date().toISOString().slice(0, 10).replaceAll("-", ".")
+  });
 };
 
 const src = params.get("video");

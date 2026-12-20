@@ -1,7 +1,7 @@
 //! Reading a position off the board: the most likely board for a frame, with exactly one king per side.
 
 use crate::board::{Board, Role};
-use crate::labels::{EMPTY, NUM_LABELS, label_to_piece, letter_to_label};
+use crate::labels::{BLACK_KING, EMPTY, NUM_LABELS, WHITE_KING, label_to_piece};
 
 /// The two squares the model rates highest for the label, best first
 fn top_two_squares(state: &[f64], label: usize) -> (usize, usize) {
@@ -21,9 +21,10 @@ fn top_two_squares(state: &[f64], label: usize) -> (usize, usize) {
 
 /// King squares (black, white) with the highest combined score. Only a shared best square needs a runner-up, so the
 /// best pair always uses each king's best or second best square.
+#[must_use]
 pub fn king_squares(state: &[f64]) -> (usize, usize) {
-    let black_king = letter_to_label('k').unwrap() as usize;
-    let white_king = letter_to_label('K').unwrap() as usize;
+    let black_king = usize::from(BLACK_KING);
+    let white_king = usize::from(WHITE_KING);
     let at = |square: usize, label: usize| state[square * NUM_LABELS + label];
     let (black1, black2) = top_two_squares(state, black_king);
     let (white1, white2) = top_two_squares(state, white_king);
@@ -36,10 +37,11 @@ pub fn king_squares(state: &[f64]) -> (usize, usize) {
 }
 
 /// A 64x13 state in square order -> the most likely board, with exactly one king per side
+#[must_use]
+#[expect(clippy::cast_possible_truncation, reason = "squares are below 64 and labels below 13")]
 pub fn state_to_board(state: &[f64]) -> Board {
     let mut board = Board::empty();
-    let black_king = letter_to_label('k').unwrap();
-    let white_king = letter_to_label('K').unwrap();
+    let (black_king, white_king) = (BLACK_KING, WHITE_KING);
     let (black_square, white_square) = king_squares(state);
     let (role, color) = label_to_piece(black_king);
     board.set(black_square as u8, role, color);

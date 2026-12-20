@@ -7,10 +7,15 @@ import * as core from "./wasm/core.js";
 export type GameUpdate = Omit<Game, "start" | "times">;
 
 export const newGame = (start: string = START_FEN): Game => ({
-  fen: start, moves: "", start, lastMove: "", fromOpponent: false, times: []
+  fen: start,
+  moves: "",
+  start,
+  lastMove: "",
+  fromOpponent: false,
+  times: []
 });
 
-export const makeUpdatePayload = (board: GameBoard, fromOpponent: boolean = false): GameUpdate => ({
+export const makeUpdatePayload = (board: GameBoard, fromOpponent = false): GameUpdate => ({
   moves: board.moves,
   fen: board.fen,
   lastMove: board.lastMove,
@@ -26,14 +31,33 @@ export const keptTimes = (game: Game, moves: string): number[] =>
 // as a move the tracker corrects may have been played a few seconds before it was shown, and without `elapsed` the
 // game is untimed.
 export const updateTimes = (game: Game, moves: string, elapsed?: number, ago: (number | null)[] = []): number[] =>
-  Array.from(core.call(() => core.updateTimes(game.start, game.moves, Float64Array.from(game.times), moves, elapsed,
-    Float64Array.from(ago, (a) => a ?? Number.NaN))));
+  Array.from(
+    core.call(() =>
+      core.updateTimes(
+        game.start,
+        game.moves,
+        Float64Array.from(game.times),
+        moves,
+        elapsed,
+        Float64Array.from(ago, (a) => a ?? Number.NaN)
+      )
+    )
+  );
 
 // Full PGN for export, with the seven standard tags plus any extra headers, and with times, the
 // time each move took as a [%emt] comment
-export const makePgn = (game: Pick<Game, "moves" | "start"> & Partial<Pick<Game, "times">>,
-  headers: Record<string, string> = {}): string => {
+export const makePgn = (
+  game: Pick<Game, "moves" | "start"> & Partial<Pick<Game, "times">>,
+  headers: Record<string, string> = {}
+): string => {
   const entries = Object.entries(headers);
-  return core.call(() => core.makePgn(game.start, game.moves, Float64Array.from(game.times ?? []),
-    entries.map(([key]) => key), entries.map(([, value]) => value)));
-}
+  return core.call(() =>
+    core.makePgn(
+      game.start,
+      game.moves,
+      Float64Array.from(game.times ?? []),
+      entries.map(([key]) => key),
+      entries.map(([, value]) => value)
+    )
+  );
+};

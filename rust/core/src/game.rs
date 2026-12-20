@@ -7,6 +7,10 @@ use crate::pgn::{PgnMove, make_clock, make_outcome, write_pgn};
 use crate::position::{Position, PositionError};
 
 /// The times of the moves `after` shares with the game (`before`, timed by `times`), from the start
+///
+/// # Errors
+///
+/// If `start` isn't a legal position or a move of `before` or `after` can't be played
 pub fn kept_times(start: &str, before: &str, times: &[f64], after: &str) -> Result<Vec<f64>, PositionError> {
     let before = make_board(before, start)?.history;
     let after = make_board(after, start)?.history;
@@ -17,10 +21,16 @@ pub fn kept_times(start: &str, before: &str, times: &[f64], after: &str) -> Resu
     Ok(times[..kept].to_vec())
 }
 
+/// The times of the moves of `after`, given those of the game `before`.
+///
 /// Moves kept from before keep their times, so a move shown before it was confirmed is timed from when it was first
 /// seen. New moves are timed at `elapsed`, less how long ago each was seen (`ago`, ms, by index in the game, NaN for
 /// none), as a move the tracker corrects may have been played a few seconds before it was shown, and without
 /// `elapsed` the game is untimed.
+///
+/// # Errors
+///
+/// If `start` isn't a legal position or a move of `before` or `after` can't be played
 pub fn update_times(
     start: &str,
     before: &str,
@@ -43,7 +53,16 @@ pub fn update_times(
 
 /// Full PGN for export, with the seven standard tags plus any extra headers, and with times, the time each move took
 /// as a [%emt] comment
-pub fn make_pgn(start: &str, moves: &str, times: &[f64], headers: &[(String, String)]) -> Result<String, PositionError> {
+///
+/// # Errors
+///
+/// If `start` isn't a legal position or a move can't be played
+pub fn make_pgn(
+    start: &str,
+    moves: &str,
+    times: &[f64],
+    headers: &[(String, String)],
+) -> Result<String, PositionError> {
     let board = make_board(moves, start)?;
     let pgn_moves: Vec<PgnMove> = board
         .history
@@ -82,7 +101,7 @@ pub fn make_pgn(start: &str, moves: &str, times: &[f64], headers: &[(String, Str
     for (key, value) in headers {
         set(key, value);
     }
-    let result = tags.iter().find(|(k, _)| k == "Result").map_or("*".to_string(), |(_, v)| v.clone());
+    let result = tags.iter().find(|(k, _)| k == "Result").map_or_else(|| "*".to_string(), |(_, v)| v.clone());
     let start_position = Position::from_fen(start)?;
     Ok(write_pgn(&tags, &pgn_moves, start_position.turn, start_position.fullmoves, &result))
 }
@@ -106,8 +125,9 @@ pub struct Game {
 
 impl Game {
     /// A game with no moves
-    pub fn new(start: &str) -> Game {
-        Game {
+    #[must_use]
+    pub fn new(start: &str) -> Self {
+        Self {
             fen: start.to_string(),
             moves: String::new(),
             start: start.to_string(),
@@ -118,8 +138,9 @@ impl Game {
     }
 
     /// The game a board shows, from the same start, with the times given
-    pub fn from_board(board: &crate::GameBoard, from_opponent: bool, times: Vec<f64>) -> Game {
-        Game {
+    #[must_use]
+    pub fn from_board(board: &crate::GameBoard, from_opponent: bool, times: Vec<f64>) -> Self {
+        Self {
             fen: board.fen(),
             moves: board.moves(),
             start: board.start.clone(),

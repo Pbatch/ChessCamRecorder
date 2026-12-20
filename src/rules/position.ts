@@ -6,34 +6,39 @@ export { FenError, type IllegalSetup, IllegalSetupError };
 
 // A move from one square to another, with the piece a pawn promotes to. Castling is the king's move, e.g. e1 to g1.
 export interface Move {
-  from: Square,
-  to: Square,
-  promotion?: Role
+  from: Square;
+  to: Square;
+  promotion?: Role;
 }
 
 // Everything a FEN says, before it is checked to be a legal position
 export interface Setup {
-  board: Board,
-  turn: Color,
+  board: Board;
+  turn: Color;
   // Bits: 1 white king's side, 2 white queen's side, 4 black king's side, 8 black queen's side
-  castling: number,
-  epSquare: Square | undefined,
-  halfmoves: number,
-  fullmoves: number
+  castling: number;
+  epSquare: Square | undefined;
+  halfmoves: number;
+  fullmoves: number;
 }
 
 export const emptySetup = (): Setup => ({
-  board: Board.empty(), turn: "white", castling: 0, epSquare: undefined, halfmoves: 0, fullmoves: 1
+  board: Board.empty(),
+  turn: "white",
+  castling: 0,
+  epSquare: undefined,
+  halfmoves: 0,
+  fullmoves: 1
 });
 
 export interface Outcome {
   // Undefined for a draw
-  winner: Color | undefined
+  winner: Color | undefined;
 }
 
 // A move as the core takes it: from | to << 6 | (promotion's role + 1) << 12
 export const encodeMove = (move: Move): number =>
-  move.from | (move.to << 6) | ((move.promotion === undefined) ? 0 : (ROLES.indexOf(move.promotion) + 1) << 12);
+  move.from | (move.to << 6) | (move.promotion === undefined ? 0 : (ROLES.indexOf(move.promotion) + 1) << 12);
 
 export const decodeMove = (code: number): Move => {
   const move: Move = { from: code & 63, to: (code >> 6) & 63 };
@@ -42,10 +47,16 @@ export const decodeMove = (code: number): Move => {
     move.promotion = ROLES[promotion - 1];
   }
   return move;
-}
+};
 
-const setupArgs = (setup: Setup): [Int8Array, boolean, number, number, number, number] =>
-  [setup.board.squares, setup.turn === "white", setup.castling, setup.epSquare ?? -1, setup.halfmoves, setup.fullmoves];
+const setupArgs = (setup: Setup): [Int8Array, boolean, number, number, number, number] => [
+  setup.board.squares,
+  setup.turn === "white",
+  setup.castling,
+  setup.epSquare ?? -1,
+  setup.halfmoves,
+  setup.fullmoves
+];
 
 // The core's position, for the modules built on it
 export let wasmOf: (pos: Position) => core.WasmPosition;
@@ -102,7 +113,7 @@ export class Position {
   // The square a pawn passed over on the last move, whether or not it can be taken there
   get epSquare(): Square | undefined {
     const ep = this.#pos.ep();
-    return (ep < 0) ? undefined : ep;
+    return ep < 0 ? undefined : ep;
   }
 
   get halfmoves(): number {
@@ -116,8 +127,12 @@ export class Position {
   // The setup, with the en passant square only if a pawn can legally take there
   toSetup(): Setup {
     return {
-      board: this.board, turn: this.turn, castling: this.castling, epSquare: this.legalEpSquare(),
-      halfmoves: this.halfmoves, fullmoves: this.fullmoves
+      board: this.board,
+      turn: this.turn,
+      castling: this.castling,
+      epSquare: this.legalEpSquare(),
+      halfmoves: this.halfmoves,
+      fullmoves: this.fullmoves
     };
   }
 
@@ -164,13 +179,15 @@ export class Position {
   // The game's result, if it is over by checkmate, stalemate or insufficient material
   outcome(): Outcome | undefined {
     const outcome = this.#pos.outcome();
-    if (outcome < 0) return undefined;
-    return { winner: (outcome === 0) ? undefined : (outcome === 1) ? "white" : "black" };
+    if (outcome < 0) {
+      return undefined;
+    }
+    return { winner: outcome === 0 ? undefined : outcome === 1 ? "white" : "black" };
   }
 
   legalEpSquare(): Square | undefined {
     const ep = this.#pos.legalEpSquare();
-    return (ep < 0) ? undefined : ep;
+    return ep < 0 ? undefined : ep;
   }
 }
 
@@ -178,10 +195,13 @@ export class Position {
 export const parseFen = (fen: string): Setup => {
   const fields = core.call(() => core.parseFen(fen));
   return {
-    board: new Board(Int8Array.from(fields.subarray(0, 64))), turn: (fields[64] === 1) ? "white" : "black",
-    castling: fields[65], epSquare: (fields[66] < 0) ? undefined : fields[66], halfmoves: fields[67],
+    board: new Board(Int8Array.from(fields.subarray(0, 64))),
+    turn: fields[64] === 1 ? "white" : "black",
+    castling: fields[65],
+    epSquare: fields[66] < 0 ? undefined : fields[66],
+    halfmoves: fields[67],
     fullmoves: fields[68]
   };
-}
+};
 
 export const makeFen = (setup: Setup): string => core.makeFen(...setupArgs(setup));

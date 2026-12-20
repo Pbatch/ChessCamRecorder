@@ -19,7 +19,9 @@ const run = (tracker: PlayTracker, game: Game, ...scenes: [number[][], number][]
   for (const [state, seconds] of scenes) {
     for (let i = 0; i < seconds * FPS; i++) {
       const move = tracker.update(state, clock, game);
-      if (move !== null) game = { ...game, ...makeUpdatePayload(move.board) };
+      if (move !== null) {
+        game = { ...game, ...makeUpdatePayload(move.board) };
+      }
       clock += 1000 / FPS;
     }
   }
@@ -47,7 +49,7 @@ describe("PlayTracker", () => {
         makeGame(),
         [oneHotState(START_FEN), 1],
         [oneHotState(stray), 0.25],
-        [oneHotState(START_FEN), 3],
+        [oneHotState(START_FEN), 3]
       );
       expect(game.moves).toBe("");
     }
@@ -59,7 +61,7 @@ describe("PlayTracker", () => {
       makeGame(),
       [oneHotState(START_FEN), 1],
       [oneHotState(AFTER_E4), 4],
-      [oneHotState(AFTER_E4_E5), 4],
+      [oneHotState(AFTER_E4_E5), 4]
     );
     expect(game.moves).toBe("1. e4");
   });

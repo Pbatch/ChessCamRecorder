@@ -1,4 +1,11 @@
 //! The recorder's per-frame logic, frame by frame as a platform's loop drives it
+#![expect(clippy::unwrap_used, reason = "the helpers fail the test on a bad fixture")]
+#![expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "frame counts are small and whole"
+)]
 
 use chesscam_core::START_FEN;
 use chesscam_core::fit::{BoardFit, Roi};
@@ -31,7 +38,11 @@ fn fit(x: f64, y: f64, size: f64, sigma: f64) -> BoardFit {
 }
 
 fn given_roi() -> SessionOptions {
-    SessionOptions { locates: false, roi: Some(Roi { x: 0.0, y: 0.0, width: 640.0, height: 640.0 }), ..Default::default() }
+    SessionOptions {
+        locates: false,
+        roi: Some(Roi { x: 0.0, y: 0.0, width: 640.0, height: 640.0 }),
+        ..Default::default()
+    }
 }
 
 // Plays `fen` for `seconds` at 4 frames a second, returning the games shown
@@ -54,7 +65,7 @@ fn run(session: &mut Session, clock: &mut f64, fen: &str, seconds: f64) -> Vec<G
 
 #[test]
 fn records_moves_and_times_them_on_the_play_clock() {
-    let mut session = Session::new(given_roi()).unwrap();
+    let mut session = Session::new(&given_roi()).unwrap();
     let mut clock = 0.0;
     session.tick(clock, 1.0);
     session.start();
@@ -72,9 +83,9 @@ fn records_moves_and_times_them_on_the_play_clock() {
 
 #[test]
 fn ignores_reads_while_paused_and_stops_the_clock() {
-    let mut session = Session::new(given_roi()).unwrap();
+    let mut session = Session::new(&given_roi()).unwrap();
     let mut clock = 0.0;
-    assert!(run(&mut session, &mut clock, AFTER_E4, 3.0).is_empty());
+    assert_eq!(run(&mut session, &mut clock, AFTER_E4, 3.0), [] as [chesscam_core::game::Game; 0]);
     assert_eq!(session.clock(), 0.0);
     session.start();
     session.tick(clock, 1.0);
@@ -90,7 +101,7 @@ fn ignores_reads_while_paused_and_stops_the_clock() {
 
 #[test]
 fn finds_the_board_reading_a_proposed_crop_again() {
-    let mut session = Session::new(SessionOptions::default()).unwrap();
+    let mut session = Session::new(&SessionOptions::default()).unwrap();
     session.start();
     assert_eq!(session.crop(), None);
     // A small board, fitted roughly from the whole frame, proposes a crop
@@ -110,7 +121,7 @@ fn finds_the_board_reading_a_proposed_crop_again() {
 
 #[test]
 fn skips_a_frame_that_is_not_finite() {
-    let mut session = Session::new(given_roi()).unwrap();
+    let mut session = Session::new(&given_roi()).unwrap();
     session.start();
     let mut detection = read(START_FEN, None);
     detection.update[5] = f64::NAN;
@@ -119,7 +130,7 @@ fn skips_a_frame_that_is_not_finite() {
 
 #[test]
 fn keeps_the_times_of_moves_a_set_game_still_has() {
-    let mut session = Session::new(given_roi()).unwrap();
+    let mut session = Session::new(&given_roi()).unwrap();
     let mut clock = 0.0;
     session.start();
     session.tick(clock, 1.0);

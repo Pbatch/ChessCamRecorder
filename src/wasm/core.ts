@@ -15,7 +15,7 @@ const decode = (text: string): Uint8Array<ArrayBuffer> => {
     out[i] = binary.charCodeAt(i);
   }
   return out;
-}
+};
 
 initSync({ module: decode(bytes) });
 
@@ -27,9 +27,15 @@ export const call = <T>(f: () => T): T => {
   try {
     return f();
   } catch (error) {
-    if (typeof error !== "string") throw error;
-    if (error.startsWith("fen:")) throw new FenError(error.slice(4));
-    if (error.startsWith("illegal:")) throw new IllegalSetupError(error.slice(8) as IllegalSetup);
+    if (typeof error !== "string") {
+      throw error;
+    }
+    if (error.startsWith("fen:")) {
+      throw new FenError(error.slice(4));
+    }
+    if (error.startsWith("illegal:")) {
+      throw new IllegalSetupError(error.slice(8) as IllegalSetup);
+    }
     throw new Error(error);
   }
-}
+};

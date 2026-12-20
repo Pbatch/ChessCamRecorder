@@ -1,25 +1,27 @@
-//! Decides which move each frame's probabilities show by keeping a probability for every way the game may have gone on
-//! since the last move played: no move, any legal move, or any move and reply. Each frame shifts a little of it along
+//! Decides which move each frame's probabilities show.
+//!
+//! It keeps a probability for every way the game may have gone on since the last move played: no move, any legal move, or any move and reply. Each frame shifts a little of it along
 //! to the next move, then weighs each way by how well it explains the frame. Once a move's share (alone or with any
 //! reply) passes the threshold it is shown provisionally, as a greedy move, and once its share with a reply does, it is
 //! played for good and the tracker looks on from there. Until then a different move can replace it, such as when a
 //! piece is put down and picked up again. A move whose destination the frames don't show stays split with the other
 //! moves of the same piece, so it is not shown on a guess.
 //!
-//! The app doesn't use it on its own: BeamTracker runs one for each way the game may have gone, splitting where one
+//! The app doesn't use it on its own: `BeamTracker` runs one for each way the game may have gone, splitting where one
 //! plays a move for good (see beam.rs), so a move can still be taken back.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::js;
 use crate::labels::{EMPTY, FRAME_LEN, NUM_LABELS, labels_of};
 use crate::moves::MovesPair;
 use crate::position::Position;
 
+/// How the tracker weighs the frames
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BayesianOptions {
-    /// Chance that the game moves on by one more move, per REFERENCE_INTERVAL. Scaled to the time between frames, so
+    /// Chance that the game moves on by one more move, per `REFERENCE_INTERVAL`. Scaled to the time between frames, so
     /// the tracker behaves the same however many frames a second the device manages.
     pub move_chance: f64,
     /// How sure the tracker must be of a move before showing it, and of a move with a reply before playing it for
@@ -31,9 +33,10 @@ pub struct BayesianOptions {
 }
 
 /// Calibration temperature is baked into the model weights, so plain Bayes' rule beats hand-tuned settings
-pub const DEFAULT_BAYESIAN_OPTIONS: BayesianOptions = BayesianOptions { move_chance: 0.01, threshold: 0.95, flip_chance: 0.05 };
+pub const DEFAULT_BAYESIAN_OPTIONS: BayesianOptions =
+    BayesianOptions { move_chance: 0.01, threshold: 0.95, flip_chance: 0.05 };
 
-/// The time between frames, in ms, that move_chance and frame evidence are given for: the app's 4 frames a second
+/// The time between frames, in ms, that `move_chance` and frame evidence are given for: the app's 4 frames a second
 pub const REFERENCE_INTERVAL: f64 = 250.0;
 /// The most a frame counts for, in ms, so one frame after a stall can't carry seconds of evidence
 pub const MAX_INTERVAL: f64 = 1000.0;
@@ -41,16 +44,22 @@ pub const MAX_INTERVAL: f64 = 1000.0;
 const LOG_FLOOR: f64 = 1e-6;
 
 /// The game as the tracker sees it: the position it looks for moves from, and the moves and replies from there.
-/// The pairs must be new (another Rc) for each new position, as that is how the tracker knows the game has moved on.
+///
+/// The pairs must be new (another Arc) for each new position, as that is how the tracker knows the game has moved on.
+#[derive(Clone, Copy, Debug)]
 pub struct TrackerGame<'a> {
-    pub moves_pairs: &'a Rc<Vec<MovesPair>>,
+    /// The moves and replies from `position`
+    pub moves_pairs: &'a Arc<Vec<MovesPair>>,
+    /// The position the tracker looks for moves from
     pub position: &'a Position,
 }
 
 /// A move to play. A greedy move is shown provisionally, until its reply confirms it; `san: None` retracts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrackerMove {
+    /// A move, in SAN, played for good
     Played(String),
+    /// A move, in SAN, shown provisionally, or None to retract the one shown
     Greedy(Option<String>),
 }
 
@@ -84,11 +93,12 @@ struct Hypotheses {
     ends: Vec<bool>,
 }
 
+/// Follows one way the game may have gone, from the last move played
 #[derive(Clone, Debug)]
 pub struct BayesianTracker {
     options: BayesianOptions,
-    moves_pairs: Option<Rc<Vec<MovesPair>>>,
-    hypotheses: Rc<Hypotheses>,
+    moves_pairs: Option<Arc<Vec<MovesPair>>>,
+    hypotheses: Arc<Hypotheses>,
     /// The share of no move, and of each way
     none: f64,
     belief: Vec<f64>,
@@ -111,6 +121,7 @@ pub fn frame_logs(update: &[f64], logs: &mut [f64; FRAME_LEN]) {
 }
 
 /// log(e^a + e^b), without overflow
+#[must_use]
 pub fn mix(a: f64, b: f64) -> f64 {
     let top = js::max(a, b);
     if top == f64::NEG_INFINITY { top } else { top + js::ln(js::exp(a - top) + js::exp(b - top)) }
@@ -128,11 +139,13 @@ fn largest(values: &[f64]) -> usize {
 }
 
 impl BayesianTracker {
-    pub fn new(options: BayesianOptions) -> BayesianTracker {
-        BayesianTracker {
+    /// A tracker that starts from the position of its first frame
+    #[must_use]
+    pub fn new(options: BayesianOptions) -> Self {
+        Self {
             options,
             moves_pairs: None,
-            hypotheses: Rc::new(Hypotheses::default()),
+            hypotheses: Arc::new(Hypotheses::default()),
             none: 1.0,
             belief: Vec::new(),
             played: None,
@@ -142,7 +155,9 @@ impl BayesianTracker {
         }
     }
 
-    pub fn frame_log_likelihood(&self) -> f64 {
+    /// How well the last frame fitted the game so far, as a log-probability
+    #[must_use]
+    pub const fn frame_log_likelihood(&self) -> f64 {
         self.frame_log_likelihood
     }
 
@@ -160,7 +175,7 @@ impl BayesianTracker {
         let kept = 1.0 - dropped;
         if kept > 0.0 {
             self.none /= kept;
-            for b in self.belief.iter_mut() {
+            for b in &mut self.belief {
                 *b /= kept;
             }
         }
@@ -170,31 +185,32 @@ impl BayesianTracker {
     }
 
     /// `update` is a 64x13 frame in square order, unsmoothed, and `now` the frame's time in ms
+    #[expect(clippy::too_many_lines, reason = "keeps the TypeScript's update line for line")]
     pub fn update(&mut self, update: &[f64], now: f64, game: TrackerGame) -> Option<TrackerMove> {
         // The first frame counts as one at the usual rate
-        let interval = match self.last_time {
-            None => REFERENCE_INTERVAL,
-            Some(last) => js::min(js::max(now - last, 0.0), MAX_INTERVAL),
-        };
+        let interval =
+            self.last_time.map_or(REFERENCE_INTERVAL, |last| js::min(js::max(now - last, 0.0), MAX_INTERVAL));
         self.last_time = Some(now);
-        let same = self.moves_pairs.as_ref().is_some_and(|pairs| Rc::ptr_eq(pairs, game.moves_pairs));
+        let same = self.moves_pairs.as_ref().is_some_and(|pairs| Arc::ptr_eq(pairs, game.moves_pairs));
         if !same {
             self.start(&game);
         } else if self.played.is_some() {
             // The game has not moved on from the move just played yet
             return None;
         }
-        let h = Rc::clone(&self.hypotheses);
+        let h = Arc::clone(&self.hypotheses);
         let n = h.list.len();
         let BayesianOptions { threshold, flip_chance, .. } = self.options;
         // The settings for the time since the last frame
         let steps = interval / REFERENCE_INTERVAL;
+        #[expect(clippy::float_cmp, reason = "the usual interval takes move_chance as it is, as the TypeScript did")]
         let move_chance =
             if steps == 1.0 { self.options.move_chance } else { 1.0 - js::pow(1.0 - self.options.move_chance, steps) };
         let belief = &self.belief;
 
         // A little of each way's share moves on to the next move
         let mut next = vec![0.0f64; n];
+        #[expect(clippy::cast_precision_loss, reason = "a position has a few hundred moves at most")]
         let firsts_len = h.firsts.len() as f64;
         for i in 0..n {
             let hypothesis = &h.list[i];
@@ -202,7 +218,7 @@ impl BayesianTracker {
                 let onward = if h.replies[i] > 0 { move_chance } else { 0.0 };
                 next[i] = belief[i] * (1.0 - onward) + self.none * move_chance / firsts_len;
             } else {
-                next[i] = belief[i] + belief[hypothesis.parent] * move_chance / h.replies[hypothesis.parent] as f64;
+                next[i] = belief[i] + belief[hypothesis.parent] * move_chance / f64::from(h.replies[hypothesis.parent]);
             }
         }
         let mut none = self.none * (1.0 - move_chance);
@@ -223,8 +239,7 @@ impl BayesianTracker {
         }
         let upright_prior = js::ln(1.0 - flip_chance);
         let turned_prior = js::ln(flip_chance);
-        let unchanged =
-            if flip_chance > 0.0 { mix(upright_prior + upright, turned_prior + turned) } else { upright };
+        let unchanged = if flip_chance > 0.0 { mix(upright_prior + upright, turned_prior + turned) } else { upright };
         self.frame_log_likelihood = steps * unchanged;
         if n == 0 {
             // No legal moves: the game is over
@@ -256,7 +271,7 @@ impl BayesianTracker {
         }
         self.frame_log_likelihood += top + js::ln(total);
         none = none * js::exp(-top) / total;
-        for value in next.iter_mut() {
+        for value in &mut next {
             *value /= total;
         }
         self.none = none;
@@ -321,9 +336,9 @@ impl BayesianTracker {
     /// reply alone, and the move itself as no move; otherwise the game starts from no move.
     fn start(&mut self, game: &TrackerGame) {
         let played = self.played.take();
-        let old = Rc::clone(&self.hypotheses);
+        let old = Arc::clone(&self.hypotheses);
         let old_belief = std::mem::take(&mut self.belief);
-        self.moves_pairs = Some(Rc::clone(game.moves_pairs));
+        self.moves_pairs = Some(Arc::clone(game.moves_pairs));
         self.shown = None;
 
         let mut list: Vec<Hypothesis> = Vec::new();
@@ -398,12 +413,12 @@ impl BayesianTracker {
             let total = none + belief.iter().fold(0.0, |a, b| a + b);
             if total > 0.0 {
                 self.none = none / total;
-                for b in belief.iter_mut() {
+                for b in &mut belief {
                     *b /= total;
                 }
             }
         }
         self.belief = belief;
-        self.hypotheses = Rc::new(Hypotheses { list, root, firsts, groups, group_count, replies, ends });
+        self.hypotheses = Arc::new(Hypotheses { list, root, firsts, groups, group_count, replies, ends });
     }
 }

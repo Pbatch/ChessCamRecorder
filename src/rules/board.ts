@@ -8,16 +8,18 @@ export type Square = number;
 export type SquareName = `${"a" | "b" | "c" | "d" | "e" | "f" | "g" | "h"}${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
 
 export interface Piece {
-  readonly role: Role,
-  readonly color: Color
+  readonly role: Role;
+  readonly color: Color;
 }
 
 export const ROLES: readonly Role[] = ["pawn", "knight", "bishop", "rook", "queen", "king"];
 // A piece as a number: 0 for an empty square, 1-6 white pawn to king, 7-12 black pawn to king
-export const pieceCode = (piece: Piece): number => ROLES.indexOf(piece.role) + ((piece.color === "white") ? 1 : 7);
+export const pieceCode = (piece: Piece): number => ROLES.indexOf(piece.role) + (piece.color === "white" ? 1 : 7);
 // One shared object per piece, so reading the board never allocates
-export const PIECES: readonly (Piece | undefined)[] = [undefined, ...(["white", "black"] as const).flatMap((color) =>
-  ROLES.map((role) => Object.freeze({ role, color })))];
+export const PIECES: readonly (Piece | undefined)[] = [
+  undefined,
+  ...(["white", "black"] as const).flatMap((color) => ROLES.map((role) => Object.freeze({ role, color })))
+];
 
 export class Board {
   readonly squares: Int8Array;
@@ -58,5 +60,5 @@ export const makeBoardFen = (board: Board): string => core.makeBoardFen(board.sq
 
 export const parseBoardFen = (text: string): Board | undefined => {
   const squares = core.parseBoardFen(text);
-  return (squares === undefined) ? undefined : new Board(squares);
-}
+  return squares === undefined ? undefined : new Board(squares);
+};

@@ -20,9 +20,9 @@ import * as core from "../wasm/core.js";
 
 export interface BeamOptions {
   // How many histories to keep
-  width: number,
+  width: number;
   // How far behind the best a history may fall before it is dropped, in log-probability
-  margin: number
+  margin: number;
 }
 
 // Tuned on the 95-game validation split and verified on the 78-game held-out test split (F2c):
@@ -32,13 +32,13 @@ export const DEFAULT_BEAM_OPTIONS: BeamOptions = { width: 8, margin: 60 };
 // What the tracker shows: the whole game, and when each move was played (the `now` of the frame its tracker played
 // it on, or null for a provisional move or one from before the tracker started)
 export interface BeamMove {
-  board: GameBoard,
-  times: (number | null)[]
+  board: GameBoard;
+  times: (number | null)[];
 }
 
 // What reads moves off the board frame by frame: BeamTracker, or PlayTracker in play mode
 export interface MoveTracker {
-  update(update: number[][], now: number, game: TrackedGame): BeamMove | null
+  update: (update: number[][], now: number, game: TrackedGame) => BeamMove | null;
 }
 
 // A frame as the core takes it: 64 squares by 13 labels, flat
@@ -49,46 +49,48 @@ export const flatten = (update: number[][]): Float64Array => {
     frame.set(update[i], 13 * i);
   }
   return frame;
-}
+};
 
 export const toBeamMove = (tracked: core.WasmTracked | undefined): BeamMove | null => {
   if (tracked === undefined) {
     return null;
   }
   const board = wrapBoard(tracked.board());
-  const times = Array.from(tracked.times(), (time) => Number.isNaN(time) ? null : time);
+  const times = Array.from(tracked.times(), (time) => (Number.isNaN(time) ? null : time));
   tracked.free();
   return { board, times };
-}
+};
 
 // How a history stands: its moves after the final ones and when each was played (ms), its score, and the move shown
 // provisionally after them, if any
 export interface BeamHistory {
-  sans: string[],
-  times: number[],
-  fen: string,
-  score: number,
-  greedy: string | null
+  sans: string[];
+  times: number[];
+  fen: string;
+  score: number;
+  greedy: string | null;
 }
 
 export interface BayesianOptions {
   // Chance that the game moves on by one more move, per REFERENCE_INTERVAL. Scaled to the time between frames, so the
   // tracker behaves the same however many frames a second the device manages.
-  moveChance: number,
+  moveChance: number;
   // How sure the tracker must be of a move before showing it, and of a move with a reply before playing it for good.
   // Above 0.5, so only one move can pass it at a time.
-  threshold: number,
+  threshold: number;
   // Chance that the model read a frame with the board turned half way round, as it sometimes does in endgames, when
   // where the pieces stand no longer shows which side is White. Each way is weighed by how well it explains the frame
   // either way round, so a frame read turned round counts for the right squares instead of looking like every piece
   // moved. 0 reads every frame as it comes.
-  flipChance: number
+  flipChance: number;
 }
 
 // Calibration temperature is baked into the model weights (ChessCamResearch scripts/calibrate_temperature.py), so
 // plain Bayes' rule (no tracker-side temperature, floor, or evidenceWeight) beats the earlier hand-tuned settings.
 export const DEFAULT_BAYESIAN_OPTIONS: BayesianOptions = {
-  moveChance: 0.01, threshold: 0.95, flipChance: 0.05
+  moveChance: 0.01,
+  threshold: 0.95,
+  flipChance: 0.05
 };
 
 export class BeamTracker implements MoveTracker {
@@ -97,16 +99,24 @@ export class BeamTracker implements MoveTracker {
   constructor(trackerOptions: Partial<BayesianOptions> = {}, options: Partial<BeamOptions> = {}) {
     const beam = { ...DEFAULT_BEAM_OPTIONS, ...options };
     const bayes = { ...DEFAULT_BAYESIAN_OPTIONS, ...trackerOptions };
-    this.#tracker = new core.WasmBeamTracker(bayes.moveChance, bayes.threshold, bayes.flipChance, beam.width,
-      beam.margin);
+    this.#tracker = new core.WasmBeamTracker(
+      bayes.moveChance,
+      bayes.threshold,
+      bayes.flipChance,
+      beam.width,
+      beam.margin
+    );
   }
 
   // The histories kept, best first
   get histories(): readonly BeamHistory[] {
     const tracker = this.#tracker;
     return Array.from({ length: tracker.historyCount() }, (_, i) => ({
-      sans: tracker.historySans(i), times: Array.from(tracker.historyTimes(i)), fen: tracker.historyFen(i),
-      score: tracker.historyScore(i), greedy: tracker.historyGreedy(i) ?? null
+      sans: tracker.historySans(i),
+      times: Array.from(tracker.historyTimes(i)),
+      fen: tracker.historyFen(i),
+      score: tracker.historyScore(i),
+      greedy: tracker.historyGreedy(i) ?? null
     }));
   }
 

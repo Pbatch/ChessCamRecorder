@@ -1,4 +1,6 @@
-//! Finds the board and keeps a crop around it, for a recorder given no region. With no crop yet, the whole frame is
+//! Finds the board and keeps a crop around it, for a recorder given no region.
+//!
+//! With no crop yet, the whole frame is
 //! read and the board fitted to it; once a fit is good, the crop is its box padded on every side. A board small in the
 //! frame is rarely fitted surely enough from the whole frame, so a rougher fit proposes a crop (propose), the same
 //! frame is read again in it, and that read's fit decides. Each read of the crop fits the board again, and the crop
@@ -26,6 +28,8 @@ pub const LOST_MS: f64 = 3000.0;
 /// The most sigma (in squares) a fit of the whole frame may have to propose a crop
 pub const PROPOSE_SIGMA: f64 = 1.5;
 
+/// The board's box `b` padded by `pad` of its size on every side, and above by at least `top_width_pad` of its width
+#[must_use]
 pub fn pad_box(b: Roi, pad: f64, top_width_pad: f64) -> Roi {
     let pad_top = js::max(pad * b.height, top_width_pad * b.width);
     Roi {
@@ -48,12 +52,15 @@ fn average(fits: &[BoardFit]) -> [[f64; 2]; 4] {
     let mut out = [[0.0; 2]; 4];
     for (i, corner) in out.iter_mut().enumerate() {
         for k in 0..2 {
-            corner[k] = fits.iter().fold(0.0, |s, f| s + f.corners[i][k]) / fits.len() as f64;
+            #[expect(clippy::cast_precision_loss, reason = "at most AVERAGE_FITS fits")]
+            let count = fits.len() as f64;
+            corner[k] = fits.iter().fold(0.0, |s, f| s + f.corners[i][k]) / count;
         }
     }
     out
 }
 
+/// The crop, and what it was set from
 #[derive(Clone, Debug, Default)]
 pub struct AutoCrop {
     /// The crop read, or None while the board is being looked for in the whole frame
@@ -65,8 +72,10 @@ pub struct AutoCrop {
 }
 
 impl AutoCrop {
-    pub fn new() -> AutoCrop {
-        AutoCrop::default()
+    /// A crop that starts by reading the whole frame
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Starts looking for the board again
@@ -77,7 +86,8 @@ impl AutoCrop {
     }
 
     /// While the board is being looked for, the crop to read the same frame again in, from a fit of the whole frame
-    /// that may be of a board (a looser test than good_fit); None otherwise
+    /// that may be of a board (a looser test than `good_fit`); None otherwise
+    #[must_use]
     pub fn propose(&self, fit: Option<&BoardFit>, width: f64, height: f64) -> Option<Roi> {
         let fit = fit?;
         if self.roi.is_some() || fit.inliers < MIN_INLIERS || fit.sigma > PROPOSE_SIGMA || !convex(&fit.corners) {

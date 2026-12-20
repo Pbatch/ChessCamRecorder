@@ -194,6 +194,23 @@ npm run check   # tests (TypeScript and Rust), types, lint
 npm run build   # builds dist/
 ```
 
+### Native apps (Android, iOS)
+
+`rust/ffi` exposes the same core to Kotlin and Swift through [UniFFI](https://mozilla.github.io/uniffi-rs/): `Session`
+(the recorder's per-frame logic), `GameBoard`, `makePgn`, `detectionFromOutputs` and the game types. The app runs the
+camera, the model and the loop, as `src/recorder.ts` does: it calls `session.tick` often, and when a frame is due it
+notes `session.epoch()`, reads `session.crop()` of the frame (the whole frame when there is none) and passes the read to
+`session.onRead`, which may return `Step.ReadAgain` with a region to read the same frame again in, for `onReread`.
+
+```
+scripts/build-ffi.sh           # the Kotlin (package net.chesscam.core) and Swift (module ChessCamCore) in native/
+scripts/build-ffi.sh android   # and the .so for arm64-v8a and x86_64 (needs cargo-ndk and the NDK)
+scripts/build-ffi.sh apple     # and ChessCamCore.xcframework (on a Mac, with the iOS targets)
+scripts/test-ffi-kotlin.sh     # runs rust/ffi/tests/kotlin on the JVM (needs kotlinc and JNA_JAR)
+```
+
+Android apps also need JNA (`net.java.dev.jna:jna:5.17.0@aar`).
+
 To run the demo: `cd examples/demo && npm install && npm run dev`. You can add `?video=<url>&t=<start s>&roi=x,y,w,h`
 to the URL to play a video, and `&wasm=<url>` to load the runtime from the page's own site.
 

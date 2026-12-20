@@ -1,8 +1,6 @@
 import { Board, type Color, ROLES, type Role, type Square } from "./board.js";
-import { FenError, type IllegalSetup, IllegalSetupError } from "./errors.js";
+import type { IllegalSetup } from "./errors.js";
 import * as core from "../wasm/core.js";
-
-export { FenError, type IllegalSetup, IllegalSetupError };
 
 // A move from one square to another, with the piece a pawn promotes to. Castling is the king's move, e.g. e1 to g1.
 export interface Move {
@@ -38,10 +36,13 @@ export interface Outcome {
 
 // A move as the core takes it: from | to << 6 | (promotion's role + 1) << 12
 export const encodeMove = (move: Move): number =>
+  // biome-ignore lint/suspicious/noBitwiseOperators: a move packs its squares and promotion into bits
   move.from | (move.to << 6) | (move.promotion === undefined ? 0 : (ROLES.indexOf(move.promotion) + 1) << 12);
 
 export const decodeMove = (code: number): Move => {
+  // biome-ignore lint/suspicious/noBitwiseOperators: a move packs its squares and promotion into bits
   const move: Move = { from: code & 63, to: (code >> 6) & 63 };
+  // biome-ignore lint/suspicious/noBitwiseOperators: as above
   const promotion = code >> 12;
   if (promotion !== 0) {
     move.promotion = ROLES[promotion - 1];
@@ -182,7 +183,10 @@ export class Position {
     if (outcome < 0) {
       return undefined;
     }
-    return { winner: outcome === 0 ? undefined : outcome === 1 ? "white" : "black" };
+    if (outcome === 0) {
+      return { winner: undefined };
+    }
+    return { winner: outcome === 1 ? "white" : "black" };
   }
 
   legalEpSquare(): Square | undefined {

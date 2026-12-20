@@ -79,6 +79,7 @@ describe("makePgn", () => {
   });
 
   it("overrides and adds headers, escaping quotes", () => {
+    // biome-ignore lint/style/useNamingConvention: PGN's tag names
     const pgn = makePgn(makeGame("1. e4"), { White: 'Bob "the Bishop"', Annotator: "ChessCam" });
     expect(pgn).toContain('[White "Bob \\"the Bishop\\""]');
     expect(pgn).toContain('[Annotator "ChessCam"]\n\n1. e4 *\n');

@@ -40,9 +40,11 @@ const run = async (pixels: Uint8Array<ArrayBuffer>): Promise<Float32Array<ArrayB
 
 // LiteRT.js's runtime is an Emscripten script made for a page, so it is patched to run in a module worker
 const patchRuntime = (wasmUrl: string) => {
-  const scope = self as unknown as {
+  const scope = globalThis as unknown as {
     importScripts: (...urls: string[]) => void;
+    // biome-ignore lint/style/useNamingConvention: Emscripten's global
     Module: { locateFile: (path: string) => string };
+    // biome-ignore lint/style/useNamingConvention: the browser's global
     Worker: typeof Worker;
   };
   // The last runtime script run, which its threads start from
@@ -89,7 +91,7 @@ const load = async (wasmUrl: string, modelUrl: string): Promise<Float32Array<Arr
   return run(new Uint8Array(MODEL_SIZE * MODEL_SIZE * 4));
 };
 
-self.onmessage = (event: MessageEvent<WorkerRequest>) => {
+globalThis.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const request = event.data;
   queue = queue
     .then(() => (request.type === "load" ? load(request.wasmUrl, request.modelUrl) : run(request.pixels)))

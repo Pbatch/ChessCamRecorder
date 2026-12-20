@@ -6,6 +6,12 @@ export interface Roi {
   height: number;
 }
 
+// A point, or a direction, in video pixels
+export type Point = [x: number, y: number];
+
+// One of each of the board's four corners, in the order the context gives (e.g. a8, h8, h1, a1)
+export type Corners<T> = [T, T, T, T];
+
 export type CornerName = "a8" | "h8" | "h1" | "a1";
 
 export interface Game {

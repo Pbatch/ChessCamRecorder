@@ -46,6 +46,7 @@ const retime = (shown: TimedMove[], sans: string[], time: number): TimedMove[] =
 // Replays a video's model outputs, one frame per 1 / fps seconds, through a tracker as findPieces runs it, from
 // `start` seconds (when someone would start detection): the game is kept as the store keeps it, and each game the
 // tracker shows replaces it. Returns the game shown at the end, with when each move was first played.
+// biome-ignore lint/complexity/useMaxParams: public API, kept as published
 export const replay = (
   probs: Float32Array,
   fps: number,
@@ -126,6 +127,8 @@ export interface PlayReplay {
 //
 // The app's side follows findPieces and playSidebar: the tracker's moves go to the game, a move is sent when the
 // game's last move is the user's, once for each game, and Lichess's moves change the game unless it already has them.
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: one replay's state, shared by both sides' steps
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: follows findPieces and playSidebar step for step
 export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplayOptions): PlayReplay => {
   const {
     color,

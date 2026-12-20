@@ -3,9 +3,12 @@ import { START_FEN } from "./constants.js";
 import { RecorderError } from "./errors.js";
 import { createRecorder, type Recorder, type RecorderOptions } from "./recorder.js";
 import { oneHotState } from "./test/helpers.js";
-import type { CornerName, Game, Roi } from "./types.js";
+import type { CornerName, Corners, Game, Point, Roi } from "./types.js";
 import type { Model } from "./vision/model.js";
 import type { BoardFit } from "./vision/board.js";
+
+// e4 and e5, each with its time
+const TIMED_MOVES = /1\. e4 \{ \[%emt 0:00:0\d\] \} e5 \{ \[%emt 0:00:0\d\] \} \*/u;
 
 const AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
 const AFTER_E4_E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
@@ -86,16 +89,16 @@ beforeEach(() => {
     "Worker",
     class {
       onmessage: (() => void) | null = null;
-      private ids = new Set<number>();
+      private readonly ids = new Set<number>();
       postMessage() {
         const id = nextFrameId++;
         this.ids.add(id);
         frames.set(id, () => this.onmessage?.());
       }
       terminate() {
-        this.ids.forEach((id) => {
+        for (const id of this.ids) {
           frames.delete(id);
-        });
+        }
       }
     }
   );
@@ -132,9 +135,10 @@ describe("createRecorder", () => {
     record();
     recorder.start();
     await show([START_FEN, 2], [AFTER_E4, 3], [AFTER_E4_E5, 3]);
+    // biome-ignore lint/style/useNamingConvention: PGN's tag names
     const pgn = recorder.pgn({ White: "Alice", Black: "Bob" });
     expect(pgn).toContain('[White "Alice"]\n[Black "Bob"]');
-    expect(pgn).toMatch(/1\. e4 \{ \[%emt 0:00:0\d\] \} e5 \{ \[%emt 0:00:0\d\] \} \*/u);
+    expect(pgn).toMatch(TIMED_MOVES);
   });
 
   it("leaves moves untimed when asked", async () => {
@@ -175,7 +179,7 @@ describe("createRecorder", () => {
     record();
     recorder.start();
     await show([START_FEN, 1], [AFTER_E4, 2], [AFTER_E4_E5, 2]);
-    const e4Time = recorder.game.times[0];
+    const [e4Time] = recorder.game.times;
     // A takeback of e5, then the board shows a different reply
     recorder.setGame({ moves: "1. e4" });
     expect(recorder.game).toMatchObject({ moves: "1. e4", fen: AFTER_E4, times: [e4Time] });
@@ -296,7 +300,7 @@ describe("createRecorder", () => {
     const locating: Model = {
       detect: async (_video, roi = null) => {
         regions.push(roi);
-        const corners = [
+        const corners: Corners<Point> = [
           [500, 300],
           [700, 300],
           [700, 500],
@@ -334,7 +338,7 @@ describe("createRecorder", () => {
     // The board is small in the whole frame, so its fit there is too unsure (sigma 1.2) to set the crop; in the crop it
     // proposes, the fit is sure. The reads of the whole frame and of the proposal show a move that isn't there.
     const regions: (Roi | null)[] = [];
-    const corners = [
+    const corners: Corners<Point> = [
       [500, 300],
       [700, 300],
       [700, 500],
@@ -368,7 +372,7 @@ describe("createRecorder", () => {
   it("drops a frame read before the board was looked for afresh, as in a new video", async () => {
     // Each read waits until the test lets it finish
     const pending: ((fit?: BoardFit) => void)[] = [];
-    const corners = [
+    const corners: Corners<Point> = [
       [500, 300],
       [700, 300],
       [700, 500],
@@ -469,7 +473,7 @@ describe("createRecorder", () => {
       "Worker",
       class {
         onmessage: (() => void) | null = null;
-        private ids = new Set<number>();
+        private readonly ids = new Set<number>();
         postMessage(ms: number) {
           delays.push(ms);
           const id = nextFrameId++;
@@ -477,9 +481,9 @@ describe("createRecorder", () => {
           frames.set(id, () => this.onmessage?.());
         }
         terminate() {
-          this.ids.forEach((id) => {
+          for (const id of this.ids) {
             frames.delete(id);
-          });
+          }
         }
       }
     );

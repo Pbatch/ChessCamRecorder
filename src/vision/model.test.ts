@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { getOrientation, LITERT_VERSION, toDirection, toUpdate } from "./model.js";
 import { LABEL_MAP, NUM_LABELS, SQUARE_MAP } from "../constants.js";
 import { MODEL_CLASSES, modelProbs, oneHotState } from "../test/helpers.js";
+import type { CornerName, Corners, Point } from "../types.js";
 
 // Asymmetric in both ranks and files, so a flip or transpose would show
 const ITALIAN = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
@@ -44,7 +45,7 @@ describe("toUpdate", () => {
 });
 
 describe("getOrientation", () => {
-  it.each([
+  it.each<[Point, Corners<CornerName>]>([
     [
       [0, -1],
       ["a8", "h8", "h1", "a1"]

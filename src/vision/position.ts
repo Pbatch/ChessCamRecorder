@@ -1,5 +1,6 @@
 import { Board, type Color } from "../rules/board.js";
-import { emptySetup, type IllegalSetup, makeFen, Position } from "../rules/position.js";
+import type { IllegalSetup } from "../rules/errors.js";
+import { emptySetup, makeFen, Position } from "../rules/position.js";
 import { NUM_LABELS, zeros } from "../constants.js";
 import { RecorderError } from "../errors.js";
 import type { Roi } from "../types.js";
@@ -36,6 +37,7 @@ export const readPosition = async (
   const average: number[][] = zeros(64, NUM_LABELS);
   for (let frame = 0; frame < NUM_FRAMES; frame++) {
     if (frame > 0) {
+      // biome-ignore lint/performance/noAwaitInLoops: each frame is read after the one before
       await new Promise(requestAnimationFrame);
     }
     if (!videoReady(video)) {

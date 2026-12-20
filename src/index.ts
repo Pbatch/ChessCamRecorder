@@ -36,13 +36,11 @@ export { type GameUpdate, makePgn, makeUpdatePayload, newGame } from "./game.js"
 export { GameBoard, makeBoard } from "./chess/board.js";
 export { getMoveText } from "./chess/moves.js";
 export { START_FEN } from "./constants.js";
-export type { CornerName, Game, Roi } from "./types.js";
+export type { CornerName, Corners, Game, Point, Roi } from "./types.js";
 // The chess rules, for apps that work with the moves themselves
 export type { Color, Piece, Role, Square, SquareName } from "./rules/board.js";
+export { FenError, type IllegalSetup, IllegalSetupError } from "./rules/errors.js";
 export {
-  FenError,
-  IllegalSetupError,
-  type IllegalSetup,
   makeFen,
   type Move,
   type Outcome,

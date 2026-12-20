@@ -19,7 +19,7 @@ jobs:
           node-version: 26
           cache: npm
       # The Rust core is built to WebAssembly on install (prepare)
-      - run: rustup target add wasm32-unknown-unknown && rustup component add clippy
+      - run: rustup target add wasm32-unknown-unknown && rustup component add clippy rustfmt
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.130

@@ -1,7 +1,8 @@
+// biome-ignore-all lint/style/noExcessiveLinesPerFile: the recorder's options, loop and API belong together
 import { START_FEN } from "./constants.js";
 import { type RecorderError, toRecorderError } from "./errors.js";
 import type { Color } from "./rules/board.js";
-import type { CornerName, Game, Roi } from "./types.js";
+import type { CornerName, Corners, Game, Roi } from "./types.js";
 import { flatten } from "./vision/beamTracker.js";
 import type { Detection, Model } from "./vision/model.js";
 import type { BoardFit } from "./vision/board.js";
@@ -42,7 +43,7 @@ export interface RecorderOptions {
   // The detection rate about once a second while running, and null once it stops
   onFps?: (fps: number | null) => void;
   // The board's corners, clockwise from the region's top left, when the board turns
-  onOrientation?: (corners: CornerName[]) => void;
+  onOrientation?: (corners: Corners<CornerName>) => void;
   // The region the recorder cropped to itself, when it changes (no region was given): null while it looks for the
   // board in the whole frame
   onRoi?: (roi: Roi | null) => void;
@@ -115,7 +116,12 @@ const toRoi = (values: ArrayLike<number>): Roi => ({ x: values[0], y: values[1],
 const fitArray = (fit: BoardFit | null): Float64Array | undefined =>
   fit === null ? undefined : Float64Array.from([...fit.corners.flat(), fit.inliers, fit.sigma]);
 
-const colorCode = (color: Color | null): number => (color === null ? -1 : color === "white" ? 0 : 1);
+const colorCode = (color: Color | null): number => {
+  if (color === null) {
+    return -1;
+  }
+  return color === "white" ? 0 : 1;
+};
 
 // Kind of core.WasmStep
 const IGNORED = 0;
@@ -124,6 +130,7 @@ const NON_FINITE = 2;
 
 // Reads moves off a board in a video, a frame at a time, until destroyed. Starts paused: call start().
 // What is done with each frame read is the Rust core's (rust/core/src/session.rs); this runs the loop and the model.
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: the recorder's state is shared by the closures it returns
 export const createRecorder = (options: RecorderOptions): Recorder => {
   const { model, timed = true, play = false, maxFps = DEFAULT_MAX_FPS } = options;
   let video: HTMLVideoElement = options.video;
@@ -202,6 +209,8 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     }
   };
 
+  // biome-ignore lint/complexity/noExcessiveLinesPerFunction: one frame's steps, in order
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: one frame's steps, in order
   const detectFrame = async (now: number) => {
     newFrame = frameCallbackId === undefined;
     readFrames = decodedFrames(video);
@@ -223,16 +232,16 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     const epoch = session.epoch();
     const crop = session.crop();
     let detection = await model.detect(video, crop === undefined ? null : toRoi(crop));
-    const pass = (read: Detection, again: boolean): core.WasmStep => {
+    const pass = (reading: Detection, reread: boolean): core.WasmStep => {
       const args = [
         epoch,
-        flatten(read.update),
-        read.direction === null ? undefined : Float64Array.from(read.direction),
-        fitArray(read.board),
+        flatten(reading.update),
+        reading.direction === null ? undefined : Float64Array.from(reading.direction),
+        fitArray(reading.board),
         video.videoWidth,
         video.videoHeight
       ] as const;
-      return core.call(() => (again ? session.onReread(...args) : session.onRead(...args)));
+      return core.call(() => (reread ? session.onReread(...args) : session.onRead(...args)));
     };
     let step = pass(detection, false);
     // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in
@@ -243,6 +252,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     }
     const kind = step.kind();
     if (kind === NON_FINITE) {
+      // biome-ignore lint/suspicious/noConsole: a dropped frame isn't an error to report, but is worth seeing
       console.warn("Skipped a frame with non-finite probabilities");
     }
     // Read before the board was looked for afresh, paused, or destroyed while the frame was read
@@ -257,7 +267,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     }
     const orientation = step.orientation();
     if (orientation !== undefined) {
-      options.onOrientation?.(orientation as CornerName[]);
+      options.onOrientation?.(orientation as Corners<CornerName>);
     }
     if (step.gameChanged()) {
       game = readGame();
@@ -267,6 +277,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     options.onDetect?.(detection);
   };
 
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: when to read: a new frame, more decoded, or a stall
   const loop = async () => {
     let ranDetection = false;
     try {
@@ -287,6 +298,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
         await detectFrame(now);
       }
     } catch (error) {
+      // biome-ignore lint/suspicious/noConsole: the console shows the failure even when no onError is set
       console.error("Piece detection failed", error);
       options.onError?.(toRecorderError(error));
     } finally {

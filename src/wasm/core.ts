@@ -5,7 +5,7 @@ import { initSync } from "./pkg/chesscam_wasm.js";
 import { FenError, type IllegalSetup, IllegalSetupError } from "../rules/errors.js";
 
 const decode = (text: string): Uint8Array<ArrayBuffer> => {
-  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array<ArrayBuffer> }).fromBase64;
+  const { fromBase64 } = Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array<ArrayBuffer> };
   if (fromBase64 !== undefined) {
     return fromBase64(text);
   }
@@ -31,11 +31,11 @@ export const call = <T>(f: () => T): T => {
       throw error;
     }
     if (error.startsWith("fen:")) {
-      throw new FenError(error.slice(4));
+      throw new FenError(error.slice(4), { cause: error });
     }
     if (error.startsWith("illegal:")) {
-      throw new IllegalSetupError(error.slice(8) as IllegalSetup);
+      throw new IllegalSetupError(error.slice(8) as IllegalSetup, { cause: error });
     }
-    throw new Error(error);
+    throw new Error(error, { cause: error });
   }
 };

@@ -1,0 +1,22 @@
+# The same checks as CI's lint (npm run lint). Each runs the tool locked in package-lock.json, or the Rust toolchain,
+# so hooks and CI can't disagree on versions. Install with: uvx pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: biome
+        name: biome check
+        entry: npx --no-install biome check --error-on-warnings --no-errors-on-unmatched --files-ignore-unknown=true
+        language: system
+        files: \.(ts|js|mjs|json|jsonc|html)$
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --manifest-path rust/Cargo.toml --all --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features --locked -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false

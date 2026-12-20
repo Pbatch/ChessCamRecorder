@@ -6,6 +6,7 @@ const W = 1280;
 const H = 720;
 
 // A fit of a square board `size` wide with its top left at (x, y), good by default
+// biome-ignore lint/complexity/useMaxParams: positional, so each test's fit reads as one line
 const boardAt = (x: number, y: number, size = 200, inliers = 64, sigma = 0.1): BoardFit => ({
   corners: [
     [x, y],
@@ -43,7 +44,7 @@ describe("AutoCrop", () => {
   it("keeps the crop while the board stays put, and through a hand over it, whose reads aren't used", () => {
     const crop = new AutoCrop();
     crop.update(boardAt(500, 300), W, H, 0);
-    const roi = crop.roi;
+    const { roi } = crop;
     for (let t = 250; t < 3000; t += 250) {
       // jitter of a few pixels, and a hand over the board for a second
       const hand = t > 1000 && t < 2000;

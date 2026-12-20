@@ -1,6 +1,6 @@
 import { MODEL_SIZE, NUM_LABELS } from "../constants.js";
 import { RecorderError } from "../errors.js";
-import type { CornerName, Roi } from "../types.js";
+import type { CornerName, Corners, Point, Roi } from "../types.js";
 import { type BoardFit, fitBoard } from "./board.js";
 import type { WorkerCall, WorkerRequest, WorkerResponse } from "./worker.js";
 import * as core from "../wasm/core.js";
@@ -58,9 +58,9 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
   const stop = (error: Error) => {
     stopped = error;
     worker.terminate();
-    pending.forEach(({ reject }) => {
+    for (const { reject } of pending.values()) {
       reject(error);
-    });
+    }
     pending.clear();
   };
 
@@ -76,6 +76,7 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
   };
   // e.g. the worker failed to start, or ran out of memory
   worker.onerror = (event: ErrorEvent) => {
+    // biome-ignore lint/suspicious/noConsole: the worker's failure, as the page's console would show it
     console.error("Piece detection worker failed", event.message);
     stop(new RecorderError("worker-stopped", event.message));
   };
@@ -119,7 +120,7 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
 // model gives it, and the board fitted to the squares' positions, if the model gives them and a board could be fitted
 export interface Detection {
   update: number[][];
-  direction: number[] | null;
+  direction: Point | null;
   board: BoardFit | null;
 }
 
@@ -220,12 +221,13 @@ const getPixels = (video: HTMLVideoElement, roi: Roi | null): Uint8Array<ArrayBu
 
 // Direction of rank 8 in video pixels, from the attention centroids in FEN order (a8..h1).
 // The centroids are pulled towards the board centre, so only the rank and file directions are used.
-export const toDirection = (centroids: Float32Array, width: number, height: number): number[] =>
-  Array.from(core.toDirection(centroids, width, height));
+export const toDirection = (centroids: Float32Array, width: number, height: number): Point => {
+  const [x, y] = core.toDirection(centroids, width, height);
+  return [x, y];
+};
 
 // Rank 8 direction -> square names of the region corners, clockwise from the top left
-export const getOrientation = (direction: number[]): CornerName[] =>
-  core.getOrientation(direction[0], direction[1]) as CornerName[];
+export const getOrientation = ([x, y]: Point): Corners<CornerName> => core.getOrientation(x, y) as Corners<CornerName>;
 
 // Probabilities in FEN order (a8..h1) -> 64x13 state in square order (a1..h8)
 export const toUpdate = (probs: Float32Array): number[][] => {

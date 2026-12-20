@@ -69,13 +69,16 @@
       "linter": { "rules": { "correctness": { "noNodejsModules": "off" }, "suspicious": { "noConsole": "off" } } }
     },
     {
-      // A test file is one long describe block, and reads files from disk
+      // A test file is one long describe block of fakes, steps its frames one after another, and reads files from disk
       "includes": ["**/*.test.ts", "src/test/**"],
       "linter": {
         "rules": {
           "complexity": { "noExcessiveLinesPerFunction": "off" },
           "correctness": { "noNodejsModules": "off" },
-          "style": { "noExcessiveLinesPerFile": "off" }
+          "performance": { "noAwaitInLoops": "off" },
+          "style": { "noExcessiveLinesPerFile": "off", "noExcessiveClassesPerFile": "off" },
+          // A fake of an async API needn't await anything
+          "suspicious": { "useAwait": "off" }
         }
       }
     },

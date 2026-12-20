@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { boardDirection, boundingBox, fitBoard, goodFit, project } from "./board.js";
-import type { Roi } from "../types.js";
+import { boardDirection, boundingBox, fitBoard, goodFit, type Homography, project } from "./board.js";
+import type { Corners, Point, Roi } from "../types.js";
 
 // A board seen in perspective: farther ranks (rank 8 at the top) narrower, in a 1280x720 video
-const H: number[][] = [
+const H: Homography = [
   [60, 18, 400],
   [0, 30, 250],
   [0, 0.04, 1]
@@ -11,7 +11,7 @@ const H: number[][] = [
 const RECT: Roi = { x: 300, y: 150, width: 600, height: 500 };
 
 // The model's positions for this board, read from RECT: (x, y, sigma) in [0, 1] of the rect, in FEN order
-const positionsFor = (h: number[][], rect: Roi, sigma = 0.01): Float32Array => {
+const positionsFor = (h: Homography, rect: Roi, sigma = 0.01): Float32Array => {
   const out = new Float32Array(64 * 3);
   for (let i = 0; i < 64; i++) {
     const [x, y] = project(h, [(i % 8) + 0.5, Math.floor(i / 8) + 0.5]);
@@ -20,14 +20,16 @@ const positionsFor = (h: number[][], rect: Roi, sigma = 0.01): Float32Array => {
   return out;
 };
 
-const expectCorners = (actual: number[][], h: number[][], tolerance: number) => {
-  [
+const expectCorners = (actual: readonly Point[], h: Homography, tolerance: number) => {
+  const outer: Corners<Point> = [
     [0, 0],
     [8, 0],
     [8, 8],
     [0, 8]
-  ].forEach((c, i) => {
+  ];
+  outer.forEach((c, i) => {
     const [x, y] = project(h, c);
+    // biome-ignore lint/suspicious/noMisplacedAssertion: a helper of the tests below, run inside them
     expect(Math.hypot(actual[i][0] - x, actual[i][1] - y)).toBeLessThan(tolerance);
   });
 };
@@ -80,7 +82,7 @@ describe("fitBoard", () => {
 
 describe("boundingBox and boardDirection", () => {
   it("boxes the corners, and points from rank 1 to rank 8", () => {
-    const corners = [
+    const corners: Corners<Point> = [
       [100, 50],
       [300, 60],
       [320, 260],

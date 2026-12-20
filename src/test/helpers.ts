@@ -18,7 +18,7 @@ const UNSURE = (1 - SURE) / (NUM_LABELS - 1);
 
 // A 64x13 state in square order (a1..h8) that is sure of every square in the FEN
 export const oneHotState = (fen: string): number[][] => {
-  const board = parseFen(fen).board;
+  const { board } = parseFen(fen);
   const state: number[][] = zeros(64, NUM_LABELS).map((row) => row.fill(UNSURE));
   for (let i = 0; i < 64; i++) {
     const piece = board.get(i);

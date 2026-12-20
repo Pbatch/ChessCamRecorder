@@ -59,7 +59,12 @@ export const decodeWeights = (weights: PlayWeights): DecodedWeights => {
   return out;
 };
 
-const colorCode = (color: Color | null): number => (color === null ? -1 : color === "white" ? 0 : 1);
+const colorCode = (color: Color | null): number => {
+  if (color === null) {
+    return -1;
+  }
+  return color === "white" ? 0 : 1;
+};
 
 /**
  * Learned streaming play-mode move tracker (SymmetricSquareScorer + dt, 5,357 params).

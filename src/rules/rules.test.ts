@@ -134,8 +134,8 @@ describe("SAN", () => {
 });
 
 describe("UCI", () => {
-  it.each(["zz", "e2e9", "e7e8k", "e2e4q4"])("refuses %j", (uci) => {
-    expect(parseUci(uci)).toBeUndefined();
+  it.each(["zz", "e2e9", "e7e8k", "e2e4q4"])("refuses %j", (text) => {
+    expect(parseUci(text)).toBeUndefined();
   });
 });
 

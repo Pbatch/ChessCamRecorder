@@ -62,7 +62,7 @@ describe("replayPlay", () => {
 
   it("as White, sends each move, and gets each reply after it and before the board shows it", () => {
     const { sends, received } = replayPlay(probs, FPS, { color: "white", truth, truthTimes });
-    expect(sends.map(({ ply, san, accepted }) => [ply, san, accepted])).toEqual([
+    expect(sends.map(({ ply, san, accepted: ok }) => [ply, san, ok])).toEqual([
       [0, "e4", true],
       [2, "Nf3", true]
     ]);
@@ -111,7 +111,7 @@ describe("replayPlay", () => {
       });
     // The beam explains the knight still on b8 as 6. Bb8 Nxb8, so 6. e4 can't follow
     const eager = run(new BeamTracker()).sends.filter(({ ply }) => ply >= 10);
-    expect(eager.filter(({ accepted, san }) => accepted && san === "e4")).toEqual([]);
+    expect(eager.filter(({ accepted: ok, san }) => ok && san === "e4")).toEqual([]);
     expect(accepted(run(new PlayTracker()).sends).filter(([ply]) => ply === 10)).toEqual([[10, "e4"]]);
   });
 });

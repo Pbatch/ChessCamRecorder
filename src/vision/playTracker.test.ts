@@ -14,7 +14,8 @@ const AFTER_D4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1";
 const AFTER_E4_E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
 const FPS = 4;
 
-const run = (tracker: PlayTracker, game: Game, ...scenes: [number[][], number][]): Game => {
+const run = (tracker: PlayTracker, start: Game, ...scenes: [number[][], number][]): Game => {
+  let game = start;
   let clock = 0;
   for (const [state, seconds] of scenes) {
     for (let i = 0; i < seconds * FPS; i++) {

@@ -69,7 +69,7 @@ pub struct PlayWeights {
 }
 
 impl PlayWeights {
-    /// The weights play mode ships with (`data/play_weights.bin`, written from src/vision/playWeights.ts by
+    /// The weights play mode ships with (`data/play_weights.bin`, written from src/test/playWeights.ts by
     /// scripts/export-play-weights.mjs)
     #[must_use]
     pub fn default_weights() -> Self {

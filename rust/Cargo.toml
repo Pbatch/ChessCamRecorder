@@ -23,7 +23,7 @@ expect_used = "warn"
 # Stops `unwrap_or_else(|| unreachable!())` standing in for `expect`
 unreachable = "warn"
 allow_attributes = "warn"
-# mul_add rounds once where JavaScript rounds twice, so it would change results that must match the browser's
+# Plain a * b + c reads as the formulas do; mul_add would only change the last bit of results tuned without it
 suboptimal_flops = "allow"
-# The ports keep the TypeScript's indexed loops, so they read line for line against it
+# Indexed loops read more plainly than zipped iterators over the boards' and matrices' parallel arrays
 needless_range_loop = "allow"

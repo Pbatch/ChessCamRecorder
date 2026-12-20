@@ -467,6 +467,44 @@ describe("createRecorder", () => {
     expect(frames.size).toBe(0);
   });
 
+  it("does nothing once destroyed, even for a read that was under way, but still gives the PGN", async () => {
+    // Answers the read under way
+    const pending: { answer: (() => void) | null } = { answer: null };
+    const errors: RecorderError[] = [];
+    const updates = record({
+      model: {
+        ...model,
+        detect: async (...args) => {
+          await new Promise<void>((resolve) => {
+            pending.answer = resolve;
+          });
+          return model.detect(...args);
+        }
+      },
+      onError: (error) => errors.push(error)
+    });
+    recorder.setGame({ moves: "1. e4" });
+    recorder.start();
+    await run(0.25);
+    expect(pending.answer).not.toBeNull();
+    recorder.destroy();
+    pending.answer?.();
+    await flush();
+    recorder.start();
+    recorder.pause();
+    recorder.setRoi(null);
+    recorder.setColor("white");
+    recorder.setVideo(video);
+    recorder.setGame({ moves: "1. d4" });
+    recorder.reset();
+    // biome-ignore lint/style/useNamingConvention: PGN's tag names
+    const pgn = recorder.pgn({ White: "Alice" });
+    expect(pgn).toContain('[White "Alice"]');
+    expect(pgn).toContain("1. e4 *");
+    expect(errors).toEqual([]);
+    expect(updates).toEqual([]);
+  });
+
   it("schedules 0ms delay when detection finishes past nextRunTime, and 16ms when idle", async () => {
     const delays: number[] = [];
     vi.stubGlobal(

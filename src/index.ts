@@ -29,7 +29,6 @@ export {
   type MoveTracker
 } from "./vision/beamTracker.js";
 export { DEFAULT_PLAY_OPTIONS, type PlayOptions, PlayTracker } from "./vision/playTracker.js";
-export { PLAY_WEIGHTS, type PlayWeights } from "./vision/playWeights.js";
 export { videoReady } from "./vision/video.js";
 export { RecorderError, type RecorderErrorCode } from "./errors.js";
 export { type GameUpdate, makePgn, makeUpdatePayload, newGame } from "./game.js";

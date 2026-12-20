@@ -10,6 +10,7 @@ use chesscam_core::beam::{BeamOptions, BeamTracker};
 use chesscam_core::board::{Board, Color, Piece, ROLES, Square};
 use chesscam_core::fit::{self, BoardFit, Roi};
 use chesscam_core::game_board::GameBoard;
+use chesscam_core::labels::FRAME_LEN;
 use chesscam_core::model::Orientation;
 use chesscam_core::play::{PlayOptions, PlayTracker, PlayWeights, TENSOR_NAMES};
 use chesscam_core::position::{Move, Position, PositionError, Setup, make_fen, parse_fen};
@@ -561,7 +562,7 @@ impl<T: MoveTracker> Following<T> {
             self.tracker.restart(&board(start, moves)?);
             self.known = Some((start.to_string(), moves.to_string()));
         }
-        let shown = self.tracker.update(frame, now);
+        let shown = self.tracker.update(frame_of(frame)?, now);
         if let Some(shown) = &shown {
             self.known = Some((start.to_string(), shown.board.moves()));
         }
@@ -590,7 +591,8 @@ impl WasmBeamTracker {
     ///
     /// # Errors
     ///
-    /// Throws "fen:<fen>" if the FEN can't be read, or "illegal:<reason>" if it isn't a legal position
+    /// Throws "fen:<fen>" if the FEN can't be read, "illegal:<reason>" if it isn't a legal position, or an error if the
+    /// frame isn't 64x13 numbers
     pub fn update(
         &mut self,
         update: &[f64],
@@ -660,30 +662,16 @@ pub struct WasmPlayTracker(Following<PlayTracker>);
 
 #[wasm_bindgen]
 impl WasmPlayTracker {
-    /// `color` 0 for White, 1 for Black, -1 for whichever side is to move. The weights' tensors are concatenated in
-    /// `data`, with each one's length in `lengths`, in `tensorNames()` order; with no lengths, the built-in weights.
+    /// `color` 0 for White, 1 for Black, -1 for whichever side is to move; with the built-in weights
     ///
     /// # Errors
     ///
-    /// Throws a message if `lengths` doesn't have every tensor, or `data` is too short for them
+    /// Throws a message if the built-in weights don't fit the network, which tests/session.rs rules out
     #[wasm_bindgen(constructor)]
-    pub fn new(color: i32, tau: f64, hold: u32, use_dt: bool, data: &[f32], lengths: &[u32]) -> Result<Self, JsValue> {
-        let weights = if lengths.is_empty() {
-            PlayWeights::default_weights()
-        } else {
-            let mut tensors = Vec::with_capacity(lengths.len());
-            let mut offset = 0;
-            for &length in lengths {
-                let end = offset + length as usize;
-                let tensor =
-                    data.get(offset..end).ok_or_else(|| JsValue::from_str("The play weights are too short"))?;
-                tensors.push(tensor.to_vec());
-                offset = end;
-            }
-            PlayWeights { use_dt, tensors }
-        };
+    pub fn new(color: i32, tau: f64, hold: u32) -> Result<Self, JsValue> {
         let options = PlayOptions { color: color_option(color), tau, hold };
-        let tracker = PlayTracker::new(&weights, options).map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let tracker = PlayTracker::new(&PlayWeights::default_weights(), options)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
         Ok(Self(Following::new(tracker)))
     }
 
@@ -699,7 +687,8 @@ impl WasmPlayTracker {
     ///
     /// # Errors
     ///
-    /// Throws "fen:<fen>" if the FEN can't be read, or "illegal:<reason>" if it isn't a legal position
+    /// Throws "fen:<fen>" if the FEN can't be read, "illegal:<reason>" if it isn't a legal position, or an error if the
+    /// frame isn't 64x13 numbers
     pub fn update(
         &mut self,
         update: &[f64],
@@ -730,18 +719,35 @@ fn fit_to_vec(fit: &BoardFit) -> Vec<f64> {
     out
 }
 
-const fn corners_of(values: &[f64]) -> [[f64; 2]; 4] {
-    [[values[0], values[1]], [values[2], values[3]], [values[4], values[5]], [values[6], values[7]]]
+/// The values as `N` numbers, or a thrown error if there aren't exactly `N`. Every slice from JavaScript is checked
+/// before it is indexed: a panic traps, and in a method it leaves the object borrowed, so every later call on it throws.
+fn exact<const N: usize>(values: &[f64], what: &str) -> Result<[f64; N], JsValue> {
+    values.try_into().map_err(|_| JsValue::from_str(&format!("{what} needs {N} numbers, not {}", values.len())))
 }
 
-const fn fit_of(values: &[f64]) -> BoardFit {
+/// A 64x13 frame, checked to be one
+fn frame_of(frame: &[f64]) -> Result<&[f64], JsValue> {
+    if frame.len() == FRAME_LEN {
+        Ok(frame)
+    } else {
+        Err(JsValue::from_str(&format!("A frame needs {FRAME_LEN} numbers, not {}", frame.len())))
+    }
+}
+
+fn corners_of(values: &[f64]) -> Result<[[f64; 2]; 4], JsValue> {
+    let [ax, ay, bx, by, cx, cy, dx, dy] = exact(values, "Four corners")?;
+    Ok([[ax, ay], [bx, by], [cx, cy], [dx, dy]])
+}
+
+fn fit_of(values: &[f64]) -> Result<BoardFit, JsValue> {
+    let [ax, ay, bx, by, cx, cy, dx, dy, inliers, sigma] = exact(values, "A fit")?;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "inliers are a count of squares, as fitBoard gave it"
     )]
-    let inliers = values[8] as u32;
-    BoardFit { corners: corners_of(values), inliers, sigma: values[9] }
+    let inliers = inliers as u32;
+    Ok(BoardFit { corners: [[ax, ay], [bx, by], [cx, cy], [dx, dy]], inliers, sigma })
 }
 
 fn roi_to_vec(roi: Roi) -> Vec<f64> {
@@ -757,31 +763,43 @@ pub fn fit_board(positions: &[f32], x: f64, y: f64, width: f64, height: f64) -> 
 }
 
 /// Whether a fit (as `fitBoard` gives it) is surely of a board
+///
+/// # Errors
+///
+/// Throws if the fit isn't 10 numbers
 #[wasm_bindgen(js_name = goodFit)]
-#[must_use]
-pub fn good_fit(fit: &[f64]) -> bool {
-    fit::good_fit(Some(&fit_of(fit)))
+pub fn good_fit(fit: &[f64]) -> Result<bool, JsValue> {
+    Ok(fit::good_fit(Some(&fit_of(fit)?)))
 }
 
 /// Whether four corners, as x, y pairs, make a convex shape
+///
+/// # Errors
+///
+/// Throws if the corners aren't 8 numbers
 #[wasm_bindgen]
-#[must_use]
-pub fn convex(corners: &[f64]) -> bool {
-    fit::convex(&corners_of(corners))
+pub fn convex(corners: &[f64]) -> Result<bool, JsValue> {
+    Ok(fit::convex(&corners_of(corners)?))
 }
 
 /// The rectangle around four corners, as x, y, width, height
+///
+/// # Errors
+///
+/// Throws if the corners aren't 8 numbers
 #[wasm_bindgen(js_name = boundingBox)]
-#[must_use]
-pub fn bounding_box(corners: &[f64]) -> Vec<f64> {
-    roi_to_vec(fit::bounding_box(&corners_of(corners)))
+pub fn bounding_box(corners: &[f64]) -> Result<Vec<f64>, JsValue> {
+    Ok(roi_to_vec(fit::bounding_box(&corners_of(corners)?)))
 }
 
 /// The direction of rank 8 from a board's corners, as x, y
+///
+/// # Errors
+///
+/// Throws if the corners aren't 8 numbers
 #[wasm_bindgen(js_name = boardDirection)]
-#[must_use]
-pub fn board_direction(corners: &[f64]) -> Vec<f64> {
-    fit::board_direction(&corners_of(corners)).to_vec()
+pub fn board_direction(corners: &[f64]) -> Result<Vec<f64>, JsValue> {
+    Ok(fit::board_direction(&corners_of(corners)?).to_vec())
 }
 
 /// A point mapped by a homography, given as its 9 entries row by row
@@ -830,15 +848,23 @@ impl WasmAutoCrop {
     }
 
     /// While looking for the board, a crop to read the frame again in, from a rough fit of the whole frame
-    pub fn propose(&self, fit: Option<Box<[f64]>>, width: f64, height: f64) -> Option<Vec<f64>> {
-        let fit = fit.map(|values| fit_of(&values));
-        self.0.propose(fit.as_ref(), width, height).map(roi_to_vec)
+    ///
+    /// # Errors
+    ///
+    /// Throws if the fit isn't 10 numbers
+    pub fn propose(&self, fit: Option<Box<[f64]>>, width: f64, height: f64) -> Result<Option<Vec<f64>>, JsValue> {
+        let fit = option_of(fit, fit_of)?;
+        Ok(self.0.propose(fit.as_ref(), width, height).map(roi_to_vec))
     }
 
     /// Moves the crop for a read's fit; whether the read is of the board's crop with a good fit, and so to be used
-    pub fn update(&mut self, fit: Option<Box<[f64]>>, width: f64, height: f64, now: f64) -> bool {
-        let fit = fit.map(|values| fit_of(&values));
-        self.0.update(fit.as_ref(), width, height, now)
+    ///
+    /// # Errors
+    ///
+    /// Throws if the fit isn't 10 numbers
+    pub fn update(&mut self, fit: Option<Box<[f64]>>, width: f64, height: f64, now: f64) -> Result<bool, JsValue> {
+        let fit = option_of(fit, fit_of)?;
+        Ok(self.0.update(fit.as_ref(), width, height, now))
     }
 }
 
@@ -883,8 +909,14 @@ fn corner_names(orientation: Orientation) -> Vec<String> {
     orientation.corners().iter().map(std::string::ToString::to_string).collect()
 }
 
-const fn roi_of(values: &[f64]) -> Roi {
-    Roi { x: values[0], y: values[1], width: values[2], height: values[3] }
+fn roi_of(values: &[f64]) -> Result<Roi, JsValue> {
+    let [x, y, width, height] = exact(values, "A region")?;
+    Ok(Roi { x, y, width, height })
+}
+
+/// An optional fit or region from JavaScript, checked
+fn option_of<T>(values: Option<Box<[f64]>>, of: fn(&[f64]) -> Result<T, JsValue>) -> Result<Option<T>, JsValue> {
+    values.map(|values| of(&values)).transpose()
 }
 
 /// What became of a read: `kind` 0 dropped (stale or paused), 1 read again in `readAgain()`, 2 not finite, 3 taken.
@@ -973,12 +1005,12 @@ impl WasmStep {
 #[wasm_bindgen]
 pub struct WasmSession(Session);
 
-fn detection_of(update: &[f64], direction: Option<Box<[f64]>>, fit: Option<Box<[f64]>>) -> Detection {
-    Detection {
-        update: update.to_vec(),
-        direction: direction.map(|d| [d[0], d[1]]),
-        fit: fit.map(|values| fit_of(&values)),
-    }
+fn detection_of(update: &[f64], direction: Option<Box<[f64]>>, fit: Option<Box<[f64]>>) -> Result<Detection, JsValue> {
+    Ok(Detection {
+        update: frame_of(update)?.to_vec(),
+        direction: option_of(direction, |values| exact(values, "A direction"))?,
+        fit: option_of(fit, fit_of)?,
+    })
 }
 
 #[wasm_bindgen]
@@ -1004,7 +1036,7 @@ impl WasmSession {
             play,
             color: color_option(color),
             locates,
-            roi: roi.map(|values| roi_of(&values)),
+            roi: option_of(roi, roi_of)?,
         };
         Session::new(&options).map(WasmSession).map_err(throw)
     }
@@ -1050,6 +1082,9 @@ impl WasmSession {
     /// A read: the 64x13 frame in square order, rank 8's direction (x, y) and the board's fit (as fitBoard gives it),
     /// if the model gave them
     ///
+    /// # Errors
+    ///
+    /// Throws if the frame isn't 64x13 numbers, the direction 2 or the fit 10
     #[wasm_bindgen(js_name = onRead)]
     pub fn on_read(
         &mut self,
@@ -1059,13 +1094,16 @@ impl WasmSession {
         fit: Option<Box<[f64]>>,
         width: f64,
         height: f64,
-    ) -> WasmStep {
+    ) -> Result<WasmStep, JsValue> {
         let epoch = self.full_epoch(epoch);
-        WasmStep::of(self.0.on_read(epoch, &detection_of(update, direction, fit), width, height))
+        Ok(WasmStep::of(self.0.on_read(epoch, &detection_of(update, direction, fit)?, width, height)))
     }
 
     /// The read a step that reads again asked for, in place of the first read
     ///
+    /// # Errors
+    ///
+    /// Throws if the frame isn't 64x13 numbers, the direction 2 or the fit 10
     #[wasm_bindgen(js_name = onReread)]
     pub fn on_reread(
         &mut self,
@@ -1075,9 +1113,9 @@ impl WasmSession {
         fit: Option<Box<[f64]>>,
         width: f64,
         height: f64,
-    ) -> WasmStep {
+    ) -> Result<WasmStep, JsValue> {
         let epoch = self.full_epoch(epoch);
-        WasmStep::of(self.0.on_reread(epoch, &detection_of(update, direction, fit), width, height))
+        Ok(WasmStep::of(self.0.on_reread(epoch, &detection_of(update, direction, fit)?, width, height)))
     }
 
     /// Looks for the board afresh; whether the crop was dropped (to report as null)
@@ -1087,9 +1125,13 @@ impl WasmSession {
     }
 
     /// The board's region as x, y, width, height, or nothing to find it; whether the crop was dropped
+    ///
+    /// # Errors
+    ///
+    /// Throws if the region isn't 4 numbers
     #[wasm_bindgen(js_name = setRoi)]
-    pub fn set_roi(&mut self, roi: Option<Box<[f64]>>) -> bool {
-        !self.0.set_roi(roi.map(|values| roi_of(&values))).is_empty()
+    pub fn set_roi(&mut self, roi: Option<Box<[f64]>>) -> Result<bool, JsValue> {
+        Ok(!self.0.set_roi(option_of(roi, roi_of)?).is_empty())
     }
 
     /// The side the user plays: 0 for White, 1 for Black, -1 for whichever side is to move
@@ -1175,7 +1217,7 @@ impl WasmSession {
     }
 }
 
-/// Play mode's built-in weights, end to end in `tensorNames()` order, to check against `PLAY_WEIGHTS`
+/// Play mode's built-in weights, end to end in `tensorNames()` order, to check against src/test/playWeights.ts
 #[wasm_bindgen(js_name = defaultPlayWeights)]
 #[must_use]
 pub fn default_play_weights() -> Vec<f32> {

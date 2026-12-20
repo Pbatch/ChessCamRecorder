@@ -1,6 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: the recorder's options, loop and API belong together
 import { START_FEN } from "./constants.js";
 import { type RecorderError, toRecorderError } from "./errors.js";
+import { makePgn } from "./game.js";
 import type { Color } from "./rules/board.js";
 import type { CornerName, Corners, Game, Roi } from "./types.js";
 import { flatten } from "./vision/beamTracker.js";
@@ -77,7 +78,7 @@ export interface Recorder {
   reset: (start?: string) => void;
   // The game so far as PGN, with any extra headers (e.g. White, Black, Event)
   pgn: (headers?: Record<string, string>) => string;
-  // Stops for good
+  // Stops for good; the other methods then do nothing, and pgn gives the last game's
   destroy: () => void;
 }
 
@@ -243,37 +244,47 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       ] as const;
       return core.call(() => (reread ? session.onReread(...args) : session.onRead(...args)));
     };
+    // The session is freed on destroy, which may come while the model reads
+    if (!active) {
+      return;
+    }
     let step = pass(detection, false);
     // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in
     const again = step.readAgain();
     if (again !== undefined) {
+      step.free();
       detection = await model.detect(video, toRoi(again));
+      if (!active) {
+        return;
+      }
       step = pass(detection, true);
     }
-    const kind = step.kind();
-    if (kind === NON_FINITE) {
-      // biome-ignore lint/suspicious/noConsole: a dropped frame isn't an error to report, but is worth seeing
-      console.warn("Skipped a frame with non-finite probabilities");
-    }
-    // Read before the board was looked for afresh, paused, or destroyed while the frame was read
-    if (kind === IGNORED || kind === NON_FINITE || kind === READ_AGAIN || !active) {
+    try {
+      const kind = step.kind();
+      if (kind === NON_FINITE) {
+        // biome-ignore lint/suspicious/noConsole: a dropped frame isn't an error to report, but is worth seeing
+        console.warn("Skipped a frame with non-finite probabilities");
+      }
+      // Read before the board was looked for afresh, or paused while the frame was read
+      if (kind === IGNORED || kind === NON_FINITE || kind === READ_AGAIN) {
+        return;
+      }
+      running = true;
+      if (step.roiChanged()) {
+        const roi = step.roi();
+        options.onRoi?.(roi === undefined ? null : toRoi(roi));
+      }
+      const orientation = step.orientation();
+      if (orientation !== undefined) {
+        options.onOrientation?.(orientation as Corners<CornerName>);
+      }
+      if (step.gameChanged()) {
+        game = readGame();
+        options.onUpdate?.(game);
+      }
+    } finally {
       step.free();
-      return;
     }
-    running = true;
-    if (step.roiChanged()) {
-      const roi = step.roi();
-      options.onRoi?.(roi === undefined ? null : toRoi(roi));
-    }
-    const orientation = step.orientation();
-    if (orientation !== undefined) {
-      options.onOrientation?.(orientation as Corners<CornerName>);
-    }
-    if (step.gameChanged()) {
-      game = readGame();
-      options.onUpdate?.(game);
-    }
-    step.free();
     options.onDetect?.(detection);
   };
 
@@ -321,27 +332,37 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     get running() {
       return running;
     },
+    // After destroy the session is freed, so these do nothing, as a caller may still hold the recorder for a moment
     start: () => {
-      session.start();
+      if (active) {
+        session.start();
+      }
     },
     pause: () => {
-      session.pause();
+      if (active) {
+        session.pause();
+      }
     },
     setRoi: (next) => {
-      // Looks for the board afresh if the region is cleared later
-      reportCropDropped(session.setRoi(roiArray(next)));
+      if (active) {
+        // Looks for the board afresh if the region is cleared later
+        reportCropDropped(session.setRoi(roiArray(next)));
+      }
     },
     setVideo: (next) => {
-      if (next !== video) {
+      if (active && next !== video) {
         reportCropDropped(session.resetCrop());
       }
       video = next;
     },
     setColor: (next) => {
-      session.setColor(colorCode(next));
+      if (active) {
+        session.setColor(colorCode(next));
+      }
     },
     setGame: (change) => {
       if (
+        active &&
         core.call(() =>
           session.setGame(
             change.moves,
@@ -355,10 +376,16 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       }
     },
     reset: (start) => {
-      core.call(() => session.reset(start));
-      game = readGame();
+      if (active) {
+        core.call(() => session.reset(start));
+        game = readGame();
+      }
     },
     pgn: (headers = {}) => {
+      if (!active) {
+        // The last game it had
+        return makePgn(game, headers);
+      }
       const entries = Object.entries(headers);
       return core.call(() =>
         session.pgn(
@@ -368,10 +395,14 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       );
     },
     destroy: () => {
+      if (!active) {
+        return;
+      }
       active = false;
-      session.pause();
       ticker.stop();
       watchFrames(null);
+      // A detection still reading checks active before it uses the session again
+      session.free();
     }
   };
 };

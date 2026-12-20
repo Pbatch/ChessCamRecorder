@@ -165,7 +165,7 @@ For apps that keep the game themselves (e.g. in a store) and pass changes to the
 | `getMoveText(board)` | The last one or two moves, numbered, e.g. `3...Nc6 4.Bb5` |
 | `replay(probs, fps, start?)` | Runs saved model outputs through the tracking, frame by frame, giving the moves and when each was played; for scoring the tracking on recorded games |
 | `replayPlay(probs, fps, options)` | The same, as play mode runs: the user plays one side, and the other side's moves come from a simulated Lichess before the board shows them; gives each move sent, and whether Lichess took it |
-| `BeamTracker`, `PlayTracker`, `DEFAULT_PLAY_OPTIONS`, `PLAY_WEIGHTS` | The move trackers (`PlayTracker` for play mode, `BeamTracker` otherwise), and play mode's settings and the weights of its move scorer, to replay with other settings |
+| `BeamTracker`, `PlayTracker`, `DEFAULT_PLAY_OPTIONS` | The move trackers (`PlayTracker` for play mode, `BeamTracker` otherwise), and play mode's settings, to replay with other settings |
 | `videoReady(video)` | Whether a `<video>` has a frame that can be read |
 | `getOrientation(direction)` | The board's corners, clockwise from the top left, given which way rank 8 faces |
 | `START_FEN` | The normal starting position |
@@ -183,7 +183,7 @@ native app drives a `Session` the way `src/recorder.ts` does: it runs the camera
 session decides the rest. The module is built into `src/wasm/pkg` and inlined into the package as base64, so it loads
 synchronously and there is no extra file for an app to serve. The TypeScript in `src/` keeps the public API and runs the
 model, the camera and the recorder's loop. Play mode's weights are built into the core (`rust/core/data`); after
-changing `src/vision/playWeights.ts`, run `node scripts/export-play-weights.mjs`. Building needs Rust with the
+changing `src/test/playWeights.ts`, run `node scripts/export-play-weights.mjs`. Building needs Rust with the
 WebAssembly target, and wasm-bindgen's CLI at the version `rust/wasm/Cargo.toml` pins:
 
 ```

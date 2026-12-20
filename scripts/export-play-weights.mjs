@@ -1,8 +1,8 @@
-// Writes play mode's weights (src/vision/playWeights.ts) as rust/core/data/play_weights.bin, which the Rust core
+// Writes play mode's weights (src/test/playWeights.ts) as rust/core/data/play_weights.bin, which the Rust core
 // builds in: the number of tensors, each one's length, then every tensor's float32s end to end, all little-endian, in
 // the core's TENSOR_NAMES order. Run again whenever the weights change; a vitest test checks the two agree.
 import fs from "node:fs";
-import { PLAY_WEIGHTS } from "../src/vision/playWeights.ts";
+import { PLAY_WEIGHTS } from "../src/test/playWeights.ts";
 
 const names = fs
   .readFileSync(new URL("../rust/core/src/play.rs", import.meta.url), "utf8")

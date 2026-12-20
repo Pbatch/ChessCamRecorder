@@ -1,6 +1,7 @@
 //! The recorder's per-frame logic, without the camera, the model or a clock of its own.
 //!
-//! This is what each platform's recorder does with a frame the model has read. A port of recorder.ts's detectFrame, setGame and reset.
+//! This is what each platform's recorder does with a frame the model has read: src/recorder.ts runs it in the browser,
+//! and native apps through the UniFFI bindings (rust/ffi).
 //!
 //! The platform runs the loop: it calls `tick` often (the clock), and when a frame is due it notes `epoch()`, reads
 //! `crop()` of the frame with the model, and passes the read to `on_read`. That may ask for the same frame to be read

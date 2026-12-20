@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { getOrientation, LITERT_VERSION, toDirection, toUpdate } from "./model.js";
 import { LABEL_MAP, NUM_LABELS, SQUARE_MAP } from "../constants.js";
 import { MODEL_CLASSES, modelProbs, oneHotState } from "../test/helpers.js";
+import type { CornerName, Corners, Point } from "../types.js";
 
 // Asymmetric in both ranks and files, so a flip or transpose would show
 const ITALIAN = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
 
 // Square centroids in FEN order, in pixels, for a board of 50px squares centred on (cx, cy)
 // and turned clockwise by quarter turns on screen. Pulled towards the centre by `pull`, like the model's.
-const centroidsFor = (turns: number, width: number, height: number, pull: number = 0) => {
+const centroidsFor = (turns: number, width: number, height: number, pull = 0) => {
   const centroids = new Float32Array(64 * 2);
   for (let i = 0; i < 64; i++) {
     let dx: number = ((i % 8) - 3.5) * 50 * (1 - pull);
@@ -21,7 +22,7 @@ const centroidsFor = (turns: number, width: number, height: number, pull: number
     centroids[2 * i + 1] = (height / 2 + dy) / height;
   }
   return centroids;
-}
+};
 
 describe("toUpdate", () => {
   it("turns FEN order into square order", () => {
@@ -44,11 +45,23 @@ describe("toUpdate", () => {
 });
 
 describe("getOrientation", () => {
-  it.each([
-    [[0, -1], ["a8", "h8", "h1", "a1"]],
-    [[1, 0], ["a1", "a8", "h8", "h1"]],
-    [[0, 1], ["h1", "a1", "a8", "h8"]],
-    [[-1, 0], ["h8", "h1", "a1", "a8"]],
+  it.each<[Point, Corners<CornerName>]>([
+    [
+      [0, -1],
+      ["a8", "h8", "h1", "a1"]
+    ],
+    [
+      [1, 0],
+      ["a1", "a8", "h8", "h1"]
+    ],
+    [
+      [0, 1],
+      ["h1", "a1", "a8", "h8"]
+    ],
+    [
+      [-1, 0],
+      ["h8", "h1", "a1", "a8"]
+    ]
   ])("puts rank 8 towards %j as %j", (direction, corners) => {
     expect(getOrientation(direction)).toEqual(corners);
   });
@@ -70,7 +83,7 @@ describe("toDirection", () => {
     [0, [0, -1], ["a8", "h8", "h1", "a1"]],
     [1, [1, 0], ["a1", "a8", "h8", "h1"]],
     [2, [0, 1], ["h1", "a1", "a8", "h8"]],
-    [3, [-1, 0], ["h8", "h1", "a1", "a8"]],
+    [3, [-1, 0], ["h8", "h1", "a1", "a8"]]
   ])("points to rank 8 on a board turned %i quarter turns clockwise", (turns, rank8, corners) => {
     // A 16:9 frame, so the board only stays square if x and y are scaled separately
     const direction = toDirection(centroidsFor(turns, 1600, 900, 0.5), 1600, 900);

@@ -1,33 +1,33 @@
-import { MODEL_SIZE, LABEL_MAP, NUM_LABELS, zeros } from "../constants.js";
+import { MODEL_SIZE, NUM_LABELS } from "../constants.js";
 import { RecorderError } from "../errors.js";
-import type { CornerName, Roi } from "../types.js";
+import type { CornerName, Corners, Point, Roi } from "../types.js";
 import { type BoardFit, fitBoard } from "./board.js";
 import type { WorkerCall, WorkerRequest, WorkerResponse } from "./worker.js";
+import * as core from "../wasm/core.js";
 
 // Square probabilities, where each square query looked, and where each square is with its sigma (each null for models
 // without that output)
 interface PieceModelOutputs {
-  probs: Float32Array,
-  centroids: Float32Array | null,
-  positions: Float32Array | null
+  probs: Float32Array;
+  centroids: Float32Array | null;
+  positions: Float32Array | null;
 }
 
 // The loaded model, in a CPU worker.
 interface PieceModel {
-  run: (video: HTMLVideoElement, roi: Roi | null) => Promise<PieceModelOutputs>,
-  locates: boolean,
-  delete: () => void
+  run: (video: HTMLVideoElement, roi: Roi | null) => Promise<PieceModelOutputs>;
+  locates: boolean;
+  delete: () => void;
 }
 
 // Model classes, in output order
 const CLASS_SYMBOLS: string[] = [".", "P", "N", "B", "R", "Q", "K", "p", "n", "b", "r", "q", "k"];
 const NUM_PROBS: number = 64 * CLASS_SYMBOLS.length;
-// Region corners clockwise from the top left when rank 8 is at the top
-const CORNERS: CornerName[] = ["a8", "h8", "h1", "a1"];
 // chesscam-mobilenetv4-320-v5-cal, a MobileNetV4 Conv-M model with baked temperature calibration (T = 1.8160, about
 // 100 ms a frame on a Pixel 7a's CPU, 21.8 MB) that also gives each square's position, so the recorder can find the
 // board itself. Pinned to a commit so a new upload cannot change the model under a deployed app.
-export const DEFAULT_MODEL_URL: string = "https://huggingface.co/PBatch23888/chesscam-mobilenetv4/resolve/32f77664af84a98363d0b6e9988ebb3535fe59c2/chesscam-mobilenetv4-320-v5-cal-fp16.tflite";
+export const DEFAULT_MODEL_URL: string =
+  "https://huggingface.co/PBatch23888/chesscam-mobilenetv4/resolve/32f77664af84a98363d0b6e9988ebb3535fe59c2/chesscam-mobilenetv4-320-v5-cal-fp16.tflite";
 // The LiteRT.js runtime must match the library exactly, so the dependency is pinned to this version
 export const LITERT_VERSION: string = "2.6.0";
 export const DEFAULT_WASM_URL: string = `https://cdn.jsdelivr.net/npm/@litertjs/core@${LITERT_VERSION}/wasm/`;
@@ -40,26 +40,29 @@ const toOutputs = (arrays: Float32Array[]): PieceModelOutputs => {
   if (probs === undefined) {
     throw new Error("Model has no square probabilities");
   }
-  return { probs, centroids: arrays.find((array) => array.length === 64 * 2) ?? null,
-    positions: arrays.find((array) => array.length === 64 * 3) ?? null };
-}
+  return {
+    probs,
+    centroids: arrays.find((array) => array.length === 64 * 2) ?? null,
+    positions: arrays.find((array) => array.length === 64 * 3) ?? null
+  };
+};
 
 // The CPU model runs in a worker, as each run blocks its thread for the whole inference. The URL is relative to the
 // built file, which bundlers (e.g. Vite, webpack) follow to bundle the worker.
 const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel> => {
   const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-  const pending = new Map<number, { resolve: (arrays: Float32Array[]) => void, reject: (error: Error) => void }>();
-  let nextId: number = 0;
+  const pending = new Map<number, { resolve: (arrays: Float32Array[]) => void; reject: (error: Error) => void }>();
+  let nextId = 0;
   // Set once the worker has stopped, so later runs fail rather than wait forever
   let stopped: Error | null = null;
   const stop = (error: Error) => {
     stopped = error;
     worker.terminate();
-    pending.forEach(({ reject }) => {
+    for (const { reject } of pending.values()) {
       reject(error);
-    });
+    }
     pending.clear();
-  }
+  };
 
   worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
     const response = event.data;
@@ -70,12 +73,13 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
     } else {
       request?.resolve(response.arrays);
     }
-  }
+  };
   // e.g. the worker failed to start, or ran out of memory
   worker.onerror = (event: ErrorEvent) => {
+    // biome-ignore lint/suspicious/noConsole: the worker's failure, as the page's console would show it
     console.error("Piece detection worker failed", event.message);
     stop(new RecorderError("worker-stopped", event.message));
-  }
+  };
 
   const send = (call: WorkerCall, transfer: Transferable[] = []): Promise<Float32Array[]> => {
     if (stopped !== null) {
@@ -87,13 +91,16 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
       const request: WorkerRequest = { ...call, id };
       worker.postMessage(request, transfer);
     });
-  }
+  };
 
   let warmup: Float32Array[];
   try {
     // The worker's URL is not the page's, so the URLs are made absolute
-    warmup = await send({ type: "load", wasmUrl: new URL(wasmUrl, document.baseURI).href,
-      modelUrl: new URL(modelUrl, document.baseURI).href });
+    warmup = await send({
+      type: "load",
+      wasmUrl: new URL(wasmUrl, document.baseURI).href,
+      modelUrl: new URL(modelUrl, document.baseURI).href
+    });
   } catch (error) {
     stop(error as Error);
     throw error;
@@ -107,36 +114,36 @@ const loadWorker = async (wasmUrl: string, modelUrl: string): Promise<PieceModel
     locates,
     delete: () => stop(new RecorderError("unloaded", "The model was unloaded"))
   };
-}
+};
 
 // One frame's reading: a 64x13 state in square order (a1..h8), the direction of rank 8 in video pixels, if the
 // model gives it, and the board fitted to the squares' positions, if the model gives them and a board could be fitted
 export interface Detection {
-  update: number[][],
-  direction: number[] | null,
-  board: BoardFit | null
+  update: number[][];
+  direction: Point | null;
+  board: BoardFit | null;
 }
 
 export interface ModelOptions {
   // The .tflite model, which must take 320x320 RGBA and give 64x13 square probabilities. A model that also gives
   // 64x3 square positions (x, y and sigma, in [0, 1] of the input) lets the recorder find the board itself. Self-host
   // it to load it from the page's own origin, e.g. where huggingface.co is blocked.
-  modelUrl?: string,
+  modelUrl?: string;
   // Where LiteRT.js's runtime (the files in @litertjs/core/wasm/) is served, ending in a slash. Self-host it for
   // offline use; it must be version LITERT_VERSION.
-  wasmUrl?: string
+  wasmUrl?: string;
 }
 
 export interface Model {
   // Reads one frame of the video, cropped to the region if given (otherwise the whole frame)
-  detect: (video: HTMLVideoElement, roi?: Roi | null) => Promise<Detection>,
+  detect: (video: HTMLVideoElement, roi?: Roi | null) => Promise<Detection>;
   // Whether the model gives the squares' positions, so it can find the board itself
-  readonly locates: boolean,
+  readonly locates: boolean;
   // Frees the model. A later loadModel() loads it again.
-  delete: () => void
+  delete: () => void;
 }
 
-let loaded: { key: string, model: Promise<Model> } | null = null;
+let loaded: { key: string; model: Promise<Model> } | null = null;
 
 const makeModel = (pieceModel: PieceModel): Model => {
   let current: PieceModel | null = pieceModel;
@@ -150,8 +157,8 @@ const makeModel = (pieceModel: PieceModel): Model => {
       const rect: Roi = roi ?? { x: 0, y: 0, width: video.videoWidth, height: video.videoHeight };
       return {
         update: toUpdate(probs),
-        direction: (centroids === null) ? null : toDirection(centroids, rect.width, rect.height),
-        board: (positions === null) ? null : fitBoard(positions, rect)
+        direction: centroids === null ? null : toDirection(centroids, rect.width, rect.height),
+        board: positions === null ? null : fitBoard(positions, rect)
       };
     },
     delete: () => {
@@ -161,7 +168,7 @@ const makeModel = (pieceModel: PieceModel): Model => {
       model?.delete();
     }
   };
-}
+};
 
 // Loads the model on the CPU in a worker, warmed up so the first frame is quick. A page has one model: calling again
 // gives the same one, until it is deleted.
@@ -170,7 +177,8 @@ export const loadModel = (options: ModelOptions = {}): Promise<Model> => {
   const wasmUrl: string = options.wasmUrl ?? DEFAULT_WASM_URL;
   const key: string = JSON.stringify([modelUrl, wasmUrl]);
   if (loaded !== null) {
-    return (loaded.key === key) ? loaded.model
+    return loaded.key === key
+      ? loaded.model
       : Promise.reject(new Error("A different model is already loaded; delete it first"));
   }
   const model: Promise<Model> = loadWorker(wasmUrl, modelUrl).then(makeModel);
@@ -181,7 +189,7 @@ export const loadModel = (options: ModelOptions = {}): Promise<Model> => {
     }
   });
   return model;
-}
+};
 
 // RGBA bytes as the model takes them, viewing the canvas data without a copy.
 const getPixels = (video: HTMLVideoElement, roi: Roi | null): Uint8Array<ArrayBuffer> => {
@@ -203,51 +211,26 @@ const getPixels = (video: HTMLVideoElement, roi: Roi | null): Uint8Array<ArrayBu
     // past the video's edges stays black, as in training.
     ctx.fillStyle = "black";
     ctx.fillRect(0, 0, MODEL_SIZE, MODEL_SIZE);
-    const sx = MODEL_SIZE / roi.width, sy = MODEL_SIZE / roi.height;
+    const sx = MODEL_SIZE / roi.width;
+    const sy = MODEL_SIZE / roi.height;
     ctx.drawImage(video, -roi.x * sx, -roi.y * sy, video.videoWidth * sx, video.videoHeight * sy);
   }
   const imageData: ImageData = ctx.getImageData(0, 0, MODEL_SIZE, MODEL_SIZE);
   return new Uint8Array<ArrayBuffer>(imageData.data.buffer);
-}
+};
 
 // Direction of rank 8 in video pixels, from the attention centroids in FEN order (a8..h1).
 // The centroids are pulled towards the board centre, so only the rank and file directions are used.
-export const toDirection = (centroids: Float32Array, width: number, height: number): number[] => {
-  const up: number[] = [0, 0];
-  const right: number[] = [0, 0];
-  for (let i = 0; i < 64; i++) {
-    const rank: number = 7 - Math.floor(i / 8) - 3.5;
-    const file: number = (i % 8) - 3.5;
-    const x: number = centroids[2 * i] * width;
-    const y: number = centroids[2 * i + 1] * height;
-    up[0] += rank * x;
-    up[1] += rank * y;
-    right[0] += file * x;
-    right[1] += file * y;
-  }
-  // Camera images are never mirrored, so the a->h direction turned 90 degrees anticlockwise is also rank 8
-  const upNorm: number = Math.hypot(up[0], up[1]) || 1;
-  const rightNorm: number = Math.hypot(right[0], right[1]) || 1;
-  return [up[0] / upNorm + right[1] / rightNorm, up[1] / upNorm - right[0] / rightNorm];
-}
+export const toDirection = (centroids: Float32Array, width: number, height: number): Point => {
+  const [x, y] = core.toDirection(centroids, width, height);
+  return [x, y];
+};
 
 // Rank 8 direction -> square names of the region corners, clockwise from the top left
-export const getOrientation = (direction: number[]): CornerName[] => {
-  // Quarter turns clockwise from rank 8 at the top
-  const turns: number = Math.round(Math.atan2(direction[0], -direction[1]) / (Math.PI / 2));
-  return CORNERS.map((_, i) => CORNERS[(((i - turns) % 4) + 4) % 4]);
-}
+export const getOrientation = ([x, y]: Point): Corners<CornerName> => core.getOrientation(x, y) as Corners<CornerName>;
 
 // Probabilities in FEN order (a8..h1) -> 64x13 state in square order (a1..h8)
 export const toUpdate = (probs: Float32Array): number[][] => {
-  const update: number[][] = zeros(64, NUM_LABELS);
-  for (let i = 0; i < 64; i++) {
-    const rank: number = 7 - Math.floor(i / 8);
-    const file: number = i % 8;
-    const square: number = 8 * rank + file;
-    for (let j = 0; j < CLASS_SYMBOLS.length; j++) {
-      update[square][LABEL_MAP[CLASS_SYMBOLS[j]]] = probs[i * CLASS_SYMBOLS.length + j];
-    }
-  }
-  return update;
-}
+  const update = core.toUpdate(probs);
+  return Array.from({ length: 64 }, (_, i) => Array.from(update.subarray(NUM_LABELS * i, NUM_LABELS * (i + 1))));
+};

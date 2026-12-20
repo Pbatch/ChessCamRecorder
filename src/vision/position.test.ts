@@ -31,7 +31,7 @@ describe("stateToBoard", () => {
   it.each([
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",
     "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R",
-    "8/8/8/4k3/8/8/1K6/8",
+    "8/8/8/4k3/8/8/1K6/8"
   ])("reads back %s", (boardFen) => {
     expect(makeBoardFen(stateToBoard(oneHotState(`${boardFen} w - - 0 1`)))).toBe(boardFen);
   });

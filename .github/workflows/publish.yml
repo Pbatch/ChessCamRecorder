@@ -33,8 +33,15 @@ jobs:
             echo "The release is tagged $GITHUB_REF_NAME but package.json is $version"
             exit 1
           fi
+      # The Rust core is built to WebAssembly on install (prepare)
+      - run: rustup target add wasm32-unknown-unknown && rustup component add clippy rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
       # Builds too, as prepare runs on install
       - run: npm ci
+      # The demo imports the package through its own link to it (file:../..), which the lint resolves
+      - run: npm ci --prefix examples/demo
       # prepublishOnly runs the tests, type check and lint first. Verbose, as npm only logs why it turned down the
       # workflow's OIDC token at that level, and then publishes without a login, failing with a bare 404.
       - run: npm publish --loglevel verbose

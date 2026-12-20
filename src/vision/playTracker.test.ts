@@ -4,7 +4,9 @@ import { START_FEN } from "../constants.js";
 import { makeUpdatePayload } from "../game.js";
 import { makeGame, oneHotState, videoProbs } from "../test/helpers.js";
 import type { Game } from "../types.js";
-import { PlayTracker } from "./playTracker.js";
+import { PLAY_WEIGHTS } from "../test/playWeights.js";
+import { DEFAULT_PLAY_OPTIONS, PlayTracker } from "./playTracker.js";
+import * as core from "../wasm/core.js";
 import { replay } from "./replay.js";
 
 const AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
@@ -12,17 +14,46 @@ const AFTER_D4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1";
 const AFTER_E4_E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
 const FPS = 4;
 
-const run = (tracker: PlayTracker, game: Game, ...scenes: [number[][], number][]): Game => {
+const run = (tracker: PlayTracker, start: Game, ...scenes: [number[][], number][]): Game => {
+  let game = start;
   let clock = 0;
   for (const [state, seconds] of scenes) {
     for (let i = 0; i < seconds * FPS; i++) {
       const move = tracker.update(state, clock, game);
-      if (move !== null) game = { ...game, ...makeUpdatePayload(move.board) };
+      if (move !== null) {
+        game = { ...game, ...makeUpdatePayload(move.board) };
+      }
       clock += 1000 / FPS;
     }
   }
   return game;
 };
+
+// The exported weights' tensors end to end, in the order the core keeps them
+const exportedWeights = (): Float32Array => {
+  const tensors = core.WasmPlayTracker.tensorNames().map((name) => {
+    const bytes = Uint8Array.from(atob(PLAY_WEIGHTS.tensors[name].data_b64), (char) => char.charCodeAt(0));
+    return new Float32Array(bytes.buffer);
+  });
+  const data = new Float32Array(tensors.reduce((total, tensor) => total + tensor.length, 0));
+  let offset = 0;
+  for (const tensor of tensors) {
+    data.set(tensor, offset);
+    offset += tensor.length;
+  }
+  return data;
+};
+
+describe("play weights", () => {
+  it("are built into the core as exported (else run scripts/export-play-weights.mjs)", () => {
+    expect(core.defaultPlayWeights()).toEqual(exportedWeights());
+  });
+
+  it("are used at the operating point they were exported with", () => {
+    expect(DEFAULT_PLAY_OPTIONS.tau).toBe(PLAY_WEIGHTS.default_tau);
+    expect(DEFAULT_PLAY_OPTIONS.hold).toBe(PLAY_WEIGHTS.default_hold);
+  });
+});
 
 describe("PlayTracker", () => {
   it("sends a move once it settles after being played", () => {
@@ -39,7 +70,7 @@ describe("PlayTracker", () => {
         makeGame(),
         [oneHotState(START_FEN), 1],
         [oneHotState(stray), 0.25],
-        [oneHotState(START_FEN), 3],
+        [oneHotState(START_FEN), 3]
       );
       expect(game.moves).toBe("");
     }
@@ -51,7 +82,7 @@ describe("PlayTracker", () => {
       makeGame(),
       [oneHotState(START_FEN), 1],
       [oneHotState(AFTER_E4), 4],
-      [oneHotState(AFTER_E4_E5), 4],
+      [oneHotState(AFTER_E4_E5), 4]
     );
     expect(game.moves).toBe("1. e4");
   });

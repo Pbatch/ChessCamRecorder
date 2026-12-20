@@ -165,7 +165,7 @@ For apps that keep the game themselves (e.g. in a store) and pass changes to the
 | `getMoveText(board)` | The last one or two moves, numbered, e.g. `3...Nc6 4.Bb5` |
 | `replay(probs, fps, start?)` | Runs saved model outputs through the tracking, frame by frame, giving the moves and when each was played; for scoring the tracking on recorded games |
 | `replayPlay(probs, fps, options)` | The same, as play mode runs: the user plays one side, and the other side's moves come from a simulated Lichess before the board shows them; gives each move sent, and whether Lichess took it |
-| `BeamTracker`, `PlayTracker`, `DEFAULT_PLAY_OPTIONS`, `PLAY_WEIGHTS` | The move trackers (`PlayTracker` for play mode, `BeamTracker` otherwise), and play mode's settings and the weights of its move scorer, to replay with other settings |
+| `BeamTracker`, `PlayTracker`, `DEFAULT_PLAY_OPTIONS` | The move trackers (`PlayTracker` for play mode, `BeamTracker` otherwise), and play mode's settings, to replay with other settings |
 | `videoReady(video)` | Whether a `<video>` has a frame that can be read |
 | `getOrientation(direction)` | The board's corners, clockwise from the top left, given which way rank 8 faces |
 | `START_FEN` | The normal starting position |
@@ -177,11 +177,66 @@ The chess rules are exported too: `Position` (legal moves, `play`, `isCheck`, `o
 
 ## Development
 
+The chess rules, the move tracking and what the recorder does with each frame read (`Session`, in
+`rust/core/src/session.rs`) are written in Rust (`rust/core`) and run as WebAssembly (`rust/wasm` has the bindings). A
+native app drives a `Session` the way `src/recorder.ts` does: it runs the camera, the model and the loop, and the
+session decides the rest. The module is built into `src/wasm/pkg` and inlined into the package as base64, so it loads
+synchronously and there is no extra file for an app to serve. The TypeScript in `src/` keeps the public API and runs the
+model, the camera and the recorder's loop. Play mode's weights are built into the core (`rust/core/data`); after
+changing `src/test/playWeights.ts`, run `node scripts/export-play-weights.mjs`. Building needs Rust with the
+WebAssembly target, and wasm-bindgen's CLI at the version `rust/wasm/Cargo.toml` pins:
+
 ```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
 npm install
-npm run check   # tests, types, lint
+npm run check   # tests (TypeScript and Rust), types, lint
 npm run build   # builds dist/
 ```
+
+### Native apps (Android, iOS)
+
+`rust/ffi` exposes the same core to Kotlin and Swift through [UniFFI](https://mozilla.github.io/uniffi-rs/): `Session`
+(the recorder's per-frame logic), `GameBoard`, `makePgn`, `detectionFromOutputs` and the game types. The app runs the
+camera, the model and the loop, as `src/recorder.ts` does: it calls `session.tick` often, and when a frame is due it
+notes `session.epoch()`, reads `session.crop()` of the frame (the whole frame when there is none) and passes the read to
+`session.onRead`, which may return `Step.ReadAgain` with a region to read the same frame again in, for `onReread`.
+
+```
+scripts/build-ffi.sh           # the Kotlin (package net.chesscam.core) and Swift (module ChessCamCore) in native/
+scripts/build-ffi.sh android   # and the .so for arm64-v8a and x86_64 (needs cargo-ndk and the NDK)
+scripts/build-ffi.sh apple     # and ChessCamCore.xcframework (on a Mac, with the iOS targets)
+scripts/test-ffi-kotlin.sh     # runs rust/ffi/tests/kotlin on the JVM (needs kotlinc and JNA_JAR)
+```
+
+Android apps can take all of this as one library, `net.chesscam:chesscam-core`, which each release publishes to this
+repo's GitHub Packages (`.github/workflows/publish-android.yml`; it brings JNA and the R8 rules JNA needs). GitHub
+Packages asks for a login even to read a public package: a GitHub token with `read:packages`, here in
+`~/.gradle/gradle.properties` as `gpr.user` and `gpr.key`:
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        maven {
+            url = uri("https://maven.pkg.github.com/Pbatch/ChessCamRecorder")
+            credentials {
+                username = providers.gradleProperty("gpr.user").get()
+                password = providers.gradleProperty("gpr.key").get()
+            }
+        }
+    }
+}
+
+// build.gradle.kts
+dependencies {
+    implementation("net.chesscam:chesscam-core:0.5.0")
+}
+```
+
+To build it yourself: `scripts/build-ffi.sh android`, then `gradle -p android publishToMavenLocal` (or
+`assembleRelease` for the `.aar`). Apps that take the generated Kotlin and `.so` files instead also need JNA
+(`net.java.dev.jna:jna:5.17.0@aar`).
 
 To run the demo: `cd examples/demo && npm install && npm run dev`. You can add `?video=<url>&t=<start s>&roi=x,y,w,h`
 to the URL to play a video, and `&wasm=<url>` to load the runtime from the page's own site.
@@ -191,7 +246,8 @@ replays of recorded games in ChessCam's research repo.
 
 To release: bump `version` in `package.json`, commit and push, then publish a GitHub release tagged `v<version>`
 (e.g. `v0.1.1`). `.github/workflows/publish.yml` publishes it to npm with trusted publishing, so no npm token is
-needed.
+needed, and `.github/workflows/publish-android.yml` publishes the Android library to GitHub Packages with the
+workflow's own token.
 
 ## Licence
 

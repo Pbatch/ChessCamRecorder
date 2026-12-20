@@ -19,5 +19,7 @@ export class RecorderError extends Error {
   }
 }
 
-export const toRecorderError = (error: unknown): RecorderError => (error instanceof RecorderError) ? error
-  : new RecorderError("detection-failed", (error instanceof Error) ? error.message : String(error), { cause: error });
+export const toRecorderError = (error: unknown): RecorderError =>
+  error instanceof RecorderError
+    ? error
+    : new RecorderError("detection-failed", error instanceof Error ? error.message : String(error), { cause: error });

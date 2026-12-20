@@ -1,0 +1,29 @@
+[workspace]
+members = ["core", "ffi", "wasm"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+# Stops `unwrap_or_else(|| unreachable!())` standing in for `expect`
+unreachable = "warn"
+allow_attributes = "warn"
+# Plain a * b + c reads as the formulas do; mul_add would only change the last bit of results tuned without it
+suboptimal_flops = "allow"
+# Indexed loops read more plainly than zipped iterators over the boards' and matrices' parallel arrays
+needless_range_loop = "allow"

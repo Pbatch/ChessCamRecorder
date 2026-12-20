@@ -17,7 +17,11 @@ const video = (...scenes: [string, number][]) => videoProbs(FPS, ...scenes);
 const sans = (moves: { san: string }[]) => moves.map(({ san }) => san);
 
 // A tracker, the game as the store would keep it, and the clock it runs on, in ms
-interface Run { tracker: BeamTracker, game: Game, clock: number }
+interface Run {
+  tracker: BeamTracker;
+  game: Game;
+  clock: number;
+}
 const start = (game: Game = makeGame()): Run => ({ tracker: new BeamTracker(), game, clock: 0 });
 
 // Runs the tracker on frames of each FEN in turn
@@ -25,12 +29,14 @@ const run = (state: Run, ...scenes: [string, number][]): Run => {
   for (const [fen, seconds] of scenes) {
     for (let i = 0; i < seconds * FPS; i++) {
       const move = state.tracker.update(oneHotState(fen), state.clock, state.game);
-      if (move !== null) state.game = { ...state.game, ...makeUpdatePayload(move.board) };
+      if (move !== null) {
+        state.game = { ...state.game, ...makeUpdatePayload(move.board) };
+      }
       state.clock += 1000 / FPS;
     }
   }
   return state;
-}
+};
 
 describe("BeamTracker", () => {
   it("plays a move and its reply", () => {
@@ -63,7 +69,7 @@ describe("BeamTracker", () => {
 
   it("goes on after a long gap in which the board was reset", () => {
     const state = run(start(), [START_FEN, 2], [AFTER_E4, 2], [AFTER_E4_E5, 3]);
-    state.clock += 60000;
+    state.clock += 60_000;
     run(state, [START_FEN, 3]);
     // Confirmed 1. e4 stays, while provisional 1...e5 is retracted until the position returns
     expect(state.game.moves).toBe("1. e4");

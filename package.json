@@ -36,12 +36,17 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "wasm": "scripts/build-wasm.sh",
+    "build": "npm run wasm && rm -rf dist && tsc -p tsconfig.build.json && cp -r src/wasm/pkg dist/wasm/",
     "prepare": "npm run build",
+    "pretest": "npm run wasm",
     "test": "vitest run",
+    "test:rust": "cargo test --manifest-path rust/Cargo.toml --release",
+    "pretsc": "npm run wasm",
     "tsc": "tsc",
-    "lint": "biome lint src --error-on-warnings",
-    "check": "npm test && npm run tsc && npm run lint",
+    "lint": "biome check --error-on-warnings . && cargo fmt --manifest-path rust/Cargo.toml --all --check && cargo clippy --manifest-path rust/Cargo.toml --all-targets --all-features --locked -- -D warnings",
+    "format": "biome check --write . && cargo fmt --manifest-path rust/Cargo.toml --all",
+    "check": "npm test && npm run test:rust && npm run tsc && npm run build && npm run lint",
     "prepublishOnly": "npm run check"
   },
   "dependencies": {

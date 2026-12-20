@@ -3,9 +3,12 @@ import { START_FEN } from "./constants.js";
 import { RecorderError } from "./errors.js";
 import { createRecorder, type Recorder, type RecorderOptions } from "./recorder.js";
 import { oneHotState } from "./test/helpers.js";
-import type { CornerName, Game, Roi } from "./types.js";
+import type { CornerName, Corners, Game, Point, Roi } from "./types.js";
 import type { Model } from "./vision/model.js";
 import type { BoardFit } from "./vision/board.js";
+
+// e4 and e5, each with its time
+const TIMED_MOVES = /1\. e4 \{ \[%emt 0:00:0\d\] \} e5 \{ \[%emt 0:00:0\d\] \} \*/u;
 
 const AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
 const AFTER_E4_E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
@@ -21,7 +24,13 @@ let failure: Error | null;
 let onClock: (() => void) | null;
 
 const video = {
-  videoWidth: 1280, videoHeight: 720, readyState: 4, seeking: false, srcObject: {}, currentSrc: "", playbackRate: 1
+  videoWidth: 1280,
+  videoHeight: 720,
+  readyState: 4,
+  seeking: false,
+  srcObject: {},
+  currentSrc: "",
+  playbackRate: 1
 } as unknown as HTMLVideoElement;
 
 const model: Model = {
@@ -47,7 +56,7 @@ const run = async (seconds: number) => {
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
-}
+};
 
 // Lets reads that were just answered finish
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -58,14 +67,14 @@ const show = async (...scenes: [string, number][]) => {
     board = fen;
     await run(seconds);
   }
-}
+};
 
 let recorder: Recorder;
 const record = (options: Partial<RecorderOptions> = {}): Game[] => {
   const updates: Game[] = [];
   recorder = createRecorder({ model, video, onUpdate: (game) => updates.push(game), ...options });
   return updates;
-}
+};
 
 beforeEach(() => {
   clock = 0;
@@ -76,20 +85,23 @@ beforeEach(() => {
   onClock = null;
   vi.spyOn(performance, "now").mockImplementation(() => clock);
   // The recorder's ticker: each tick it asks for runs on the test's next frame
-  vi.stubGlobal("Worker", class {
-    onmessage: (() => void) | null = null;
-    private ids = new Set<number>();
-    postMessage() {
-      const id = nextFrameId++;
-      this.ids.add(id);
-      frames.set(id, () => this.onmessage?.());
+  vi.stubGlobal(
+    "Worker",
+    class {
+      onmessage: (() => void) | null = null;
+      private readonly ids = new Set<number>();
+      postMessage() {
+        const id = nextFrameId++;
+        this.ids.add(id);
+        frames.set(id, () => this.onmessage?.());
+      }
+      terminate() {
+        for (const id of this.ids) {
+          frames.delete(id);
+        }
+      }
     }
-    terminate() {
-      this.ids.forEach((id) => {
-        frames.delete(id);
-      });
-    }
-  });
+  );
 });
 
 afterEach(() => {
@@ -123,9 +135,10 @@ describe("createRecorder", () => {
     record();
     recorder.start();
     await show([START_FEN, 2], [AFTER_E4, 3], [AFTER_E4_E5, 3]);
+    // biome-ignore lint/style/useNamingConvention: PGN's tag names
     const pgn = recorder.pgn({ White: "Alice", Black: "Bob" });
     expect(pgn).toContain('[White "Alice"]\n[Black "Bob"]');
-    expect(pgn).toMatch(/1\. e4 \{ \[%emt 0:00:0\d\] \} e5 \{ \[%emt 0:00:0\d\] \} \*/);
+    expect(pgn).toMatch(TIMED_MOVES);
   });
 
   it("leaves moves untimed when asked", async () => {
@@ -166,7 +179,7 @@ describe("createRecorder", () => {
     record();
     recorder.start();
     await show([START_FEN, 1], [AFTER_E4, 2], [AFTER_E4_E5, 2]);
-    const e4Time = recorder.game.times[0];
+    const [e4Time] = recorder.game.times;
     // A takeback of e5, then the board shows a different reply
     recorder.setGame({ moves: "1. e4" });
     expect(recorder.game).toMatchObject({ moves: "1. e4", fen: AFTER_E4, times: [e4Time] });
@@ -261,7 +274,7 @@ describe("createRecorder", () => {
       },
       getVideoPlaybackQuality: () => ({ totalVideoFrames: Math.floor(clock / decodeMs) })
     } as unknown as HTMLVideoElement;
-  }
+  };
 
   it("keeps the full rate when frame callbacks slow to once a second but the video still decodes", async () => {
     // As in a hidden tab with DevTools (or any CDP client) attached: the callbacks come just often enough that the
@@ -287,7 +300,12 @@ describe("createRecorder", () => {
     const locating: Model = {
       detect: async (_video, roi = null) => {
         regions.push(roi);
-        const corners = [[500, 300], [700, 300], [700, 500], [500, 500]];
+        const corners: Corners<Point> = [
+          [500, 300],
+          [700, 300],
+          [700, 500],
+          [500, 500]
+        ];
         return { update: oneHotState(board), direction: null, board: { corners, inliers: 64, sigma: 0.1 } };
       },
       locates: true,
@@ -320,11 +338,20 @@ describe("createRecorder", () => {
     // The board is small in the whole frame, so its fit there is too unsure (sigma 1.2) to set the crop; in the crop it
     // proposes, the fit is sure. The reads of the whole frame and of the proposal show a move that isn't there.
     const regions: (Roi | null)[] = [];
-    const corners = [[500, 300], [700, 300], [700, 500], [500, 500]];
+    const corners: Corners<Point> = [
+      [500, 300],
+      [700, 300],
+      [700, 500],
+      [500, 500]
+    ];
     const small: Model = {
       detect: async (_video, roi = null) => {
         regions.push(roi);
-        return { update: oneHotState(board), direction: null, board: { corners, inliers: 64, sigma: (roi === null) ? 1.2 : 0.1 } };
+        return {
+          update: oneHotState(board),
+          direction: null,
+          board: { corners, inliers: 64, sigma: roi === null ? 1.2 : 0.1 }
+        };
       },
       locates: true,
       delete: () => undefined
@@ -345,11 +372,19 @@ describe("createRecorder", () => {
   it("drops a frame read before the board was looked for afresh, as in a new video", async () => {
     // Each read waits until the test lets it finish
     const pending: ((fit?: BoardFit) => void)[] = [];
-    const corners = [[500, 300], [700, 300], [700, 500], [500, 500]];
+    const corners: Corners<Point> = [
+      [500, 300],
+      [700, 300],
+      [700, 500],
+      [500, 500]
+    ];
     const slow: Model = {
-      detect: () => new Promise((resolve) => {
-        pending.push((fit = { corners, inliers: 64, sigma: 0.1 }) => resolve({ update: oneHotState(board), direction: [1, 0], board: fit }));
-      }),
+      detect: () =>
+        new Promise((resolve) => {
+          pending.push((fit = { corners, inliers: 64, sigma: 0.1 }) =>
+            resolve({ update: oneHotState(board), direction: [1, 0], board: fit })
+          );
+        }),
       locates: true,
       delete: () => undefined
     };
@@ -386,7 +421,10 @@ describe("createRecorder", () => {
     await flush();
     pending.shift()?.();
     await flush();
-    expect(orientations).toEqual([["a8", "h8", "h1", "a1"], ["a8", "h8", "h1", "a1"]]);
+    expect(orientations).toEqual([
+      ["a8", "h8", "h1", "a1"],
+      ["a8", "h8", "h1", "a1"]
+    ]);
   });
 
   it("advances playClock at video speed when playbackRate is above 1", async () => {
@@ -400,7 +438,9 @@ describe("createRecorder", () => {
         onClock?.();
         const due = [...frames.values()];
         frames.clear();
-        for (const callback of due) callback(clock);
+        for (const callback of due) {
+          callback(clock);
+        }
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     };
@@ -427,23 +467,64 @@ describe("createRecorder", () => {
     expect(frames.size).toBe(0);
   });
 
+  it("does nothing once destroyed, even for a read that was under way, but still gives the PGN", async () => {
+    // Answers the read under way
+    const pending: { answer: (() => void) | null } = { answer: null };
+    const errors: RecorderError[] = [];
+    const updates = record({
+      model: {
+        ...model,
+        detect: async (...args) => {
+          await new Promise<void>((resolve) => {
+            pending.answer = resolve;
+          });
+          return model.detect(...args);
+        }
+      },
+      onError: (error) => errors.push(error)
+    });
+    recorder.setGame({ moves: "1. e4" });
+    recorder.start();
+    await run(0.25);
+    expect(pending.answer).not.toBeNull();
+    recorder.destroy();
+    pending.answer?.();
+    await flush();
+    recorder.start();
+    recorder.pause();
+    recorder.setRoi(null);
+    recorder.setColor("white");
+    recorder.setVideo(video);
+    recorder.setGame({ moves: "1. d4" });
+    recorder.reset();
+    // biome-ignore lint/style/useNamingConvention: PGN's tag names
+    const pgn = recorder.pgn({ White: "Alice" });
+    expect(pgn).toContain('[White "Alice"]');
+    expect(pgn).toContain("1. e4 *");
+    expect(errors).toEqual([]);
+    expect(updates).toEqual([]);
+  });
+
   it("schedules 0ms delay when detection finishes past nextRunTime, and 16ms when idle", async () => {
     const delays: number[] = [];
-    vi.stubGlobal("Worker", class {
-      onmessage: (() => void) | null = null;
-      private ids = new Set<number>();
-      postMessage(ms: number) {
-        delays.push(ms);
-        const id = nextFrameId++;
-        this.ids.add(id);
-        frames.set(id, () => this.onmessage?.());
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onmessage: (() => void) | null = null;
+        private readonly ids = new Set<number>();
+        postMessage(ms: number) {
+          delays.push(ms);
+          const id = nextFrameId++;
+          this.ids.add(id);
+          frames.set(id, () => this.onmessage?.());
+        }
+        terminate() {
+          for (const id of this.ids) {
+            frames.delete(id);
+          }
+        }
       }
-      terminate() {
-        this.ids.forEach((id) => {
-          frames.delete(id);
-        });
-      }
-    });
+    );
     const slowModel: Model = {
       ...model,
       detect: async () => {

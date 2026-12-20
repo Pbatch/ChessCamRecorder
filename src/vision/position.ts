@@ -1,98 +1,43 @@
 import { Board, type Color } from "../rules/board.js";
-import { emptySetup, type IllegalSetup, makeFen, Position } from "../rules/position.js";
-import { EMPTY, LABEL_MAP, NUM_LABELS, PIECE_SYMBOLS, labelToPiece, zeros } from "../constants.js";
+import type { IllegalSetup } from "../rules/errors.js";
+import { emptySetup, makeFen, Position } from "../rules/position.js";
+import { NUM_LABELS, zeros } from "../constants.js";
 import { RecorderError } from "../errors.js";
 import type { Roi } from "../types.js";
+import * as core from "../wasm/core.js";
 import type { Model } from "./model.js";
 import { videoReady } from "./video.js";
 
 // Why a board read from the camera isn't a legal position
 export type PositionProblem = IllegalSetup;
 
-export type ReadPositionResult = { ok: true, fen: string } | { ok: false, problem: PositionProblem };
+export type ReadPositionResult = { ok: true; fen: string } | { ok: false; problem: PositionProblem };
 
 const NUM_FRAMES: number = 3;
-const BLACK_KING: number = LABEL_MAP.k;
-const WHITE_KING: number = LABEL_MAP.K;
-// Kings are placed separately, so every board has exactly one of each
-const OTHER_PIECES: number[] = Array.from({ length: NUM_LABELS }, (_, j) => j)
-  .filter(j => j !== EMPTY && j !== BLACK_KING && j !== WHITE_KING);
 
-// The two squares the model rates highest for the label, best first
-const topTwoSquares = (state: number[][], label: number): [number, number] => {
-  let first = -1;
-  let second = -1;
-  for (let i = 0; i < 64; i++) {
-    if (first === -1 || state[i][label] > state[first][label]) {
-      second = first;
-      first = i;
-    } else if (second === -1 || state[i][label] > state[second][label]) {
-      second = i;
-    }
-  }
-  return [first, second];
-}
+const flatState = (state: number[][]): Float64Array => Float64Array.from(state.flat());
 
-// King squares with the highest combined score. Only a shared best square needs
-// a runner-up, so the best pair always uses each king's best or second best square.
+// King squares (black, white) with the highest combined score
 export const kingSquares = (state: number[][]): [number, number] => {
-  const [black1, black2] = topTwoSquares(state, BLACK_KING);
-  const [white1, white2] = topTwoSquares(state, WHITE_KING);
-  if (black1 !== white1) {
-    return [black1, white1];
-  }
-  const blackMoves: number = state[black2][BLACK_KING] + state[white1][WHITE_KING];
-  const whiteMoves: number = state[black1][BLACK_KING] + state[white2][WHITE_KING];
-  return (blackMoves > whiteMoves) ? [black2, white1] : [black1, white2];
-}
+  const [black, white] = core.kingSquares(flatState(state));
+  return [black, white];
+};
 
 // Model state -> most likely board, with exactly one king per side
-export const stateToBoard = (state: number[][]): Board => {
-  const board = Board.empty();
-
-  const [blackKing, whiteKing] = kingSquares(state);
-  board.set(blackKing, labelToPiece(BLACK_KING));
-  board.set(whiteKing, labelToPiece(WHITE_KING));
-
-  // Then assign the remaining pieces
-  for (let i = 0; i < 64; i++) {
-    // Square has already been assigned
-    if (board.has(i)) {
-      continue
-    }
-
-    const backRank: boolean = (i < 8) || (i >= 56);
-
-    // A piece is only placed if the model rates it above an empty square
-    let bestIdx = null;
-    let bestScore = state[i][EMPTY];
-    OTHER_PIECES.forEach(j => {
-      if (backRank && (PIECE_SYMBOLS[j % 6] === "pawn")) {
-        return;
-      }
-
-      const score = state[i][j];
-      if (score > bestScore) {
-        bestIdx = j;
-        bestScore = score;
-      }
-    });
-
-    if (bestIdx !== null) {
-      board.set(i, labelToPiece(bestIdx));
-    }
-  }
-
-  return board;
-}
+export const stateToBoard = (state: number[][]): Board => new Board(core.stateToBoard(flatState(state)));
 
 // Reads the position on the board, averaged over a few frames so one blurry frame doesn't decide it, with `turn` to
 // move. Use it to start a game from a position other than the start.
-export const readPosition = async (model: Model, video: HTMLVideoElement, roi: Roi | null = null,
-  turn: Color = "white"): Promise<ReadPositionResult> => {
+export const readPosition = async (
+  model: Model,
+  video: HTMLVideoElement,
+  roi: Roi | null = null,
+  turn: Color = "white"
+): Promise<ReadPositionResult> => {
   const average: number[][] = zeros(64, NUM_LABELS);
   for (let frame = 0; frame < NUM_FRAMES; frame++) {
     if (frame > 0) {
+      // biome-ignore lint/performance/noAwaitInLoops: each frame is read after the one before
       await new Promise(requestAnimationFrame);
     }
     if (!videoReady(video)) {
@@ -115,4 +60,4 @@ export const readPosition = async (model: Model, video: HTMLVideoElement, roi: R
     return { ok: false, problem };
   }
   return { ok: true, fen: makeFen(setup) };
-}
+};

@@ -1,15 +1,14 @@
-import { makeBoard } from "./chess/board.js";
+// biome-ignore-all lint/style/noExcessiveLinesPerFile: the recorder's options, loop and API belong together
 import { START_FEN } from "./constants.js";
 import { type RecorderError, toRecorderError } from "./errors.js";
-import { keptTimes, makePgn, makeUpdatePayload, newGame, updateTimes } from "./game.js";
+import { makePgn } from "./game.js";
 import type { Color } from "./rules/board.js";
-import type { CornerName, Game, Roi } from "./types.js";
-import { BeamTracker, type MoveTracker } from "./vision/beamTracker.js";
-import { PlayTracker } from "./vision/playTracker.js";
-import { type Detection, getOrientation, type Model } from "./vision/model.js";
-import { AutoCrop } from "./vision/autoCrop.js";
-import { boardDirection, goodFit } from "./vision/board.js";
+import type { CornerName, Corners, Game, Roi } from "./types.js";
+import { flatten } from "./vision/beamTracker.js";
+import type { Detection, Model } from "./vision/model.js";
+import type { BoardFit } from "./vision/board.js";
 import { videoReady } from "./vision/video.js";
+import * as core from "./wasm/core.js";
 
 // How often the FPS reported updates, in ms
 const FPS_INTERVAL = 1000;
@@ -17,70 +16,70 @@ const FPS_INTERVAL = 1000;
 const DEFAULT_MAX_FPS = 4;
 
 export interface RecorderOptions {
-  model: Model,
-  video: HTMLVideoElement,
+  model: Model;
+  video: HTMLVideoElement;
   // The board's region of the video, in video pixels. Without one, a model that gives the squares' positions finds the
   // board and crops to it itself (see onRoi); other models read the whole frame, which only works when the board
   // fills it.
-  roi?: Roi | null,
+  roi?: Roi | null;
   // The start position as FEN, by default the standard one
-  start?: string,
+  start?: string;
   // Whether to time each move, for [%emt] in the PGN
-  timed?: boolean,
+  timed?: boolean;
   // Whether the user plays one side against an online opponent (play mode): only the user's move is read off the
   // board, and only once it is certain, as it goes straight to the online game, which can't take it back (about 1.75 s
   // after it is played). The opponent's moves come from the online game: pass each with setGame and fromOpponent, and
   // the recorder reads the user's next move once the board shows it. By default every move is read, as soon as it's
   // seen, and may be corrected a few seconds later (see onUpdate).
-  play?: boolean,
+  play?: boolean;
   // The side the user plays in play mode, or null to read whichever side is to move
-  color?: Color | null,
+  color?: Color | null;
   // Detections a second at normal playback speed
-  maxFps?: number,
+  maxFps?: number;
   // The game, whenever the moves change. A later update may take back or replace recent moves, as the tracker corrects
   // a misread, so keep the whole game from each update rather than appending to it.
-  onUpdate?: (game: Game) => void,
+  onUpdate?: (game: Game) => void;
   // Each frame read, e.g. to clear an error shown after a failed frame
-  onDetect?: (detection: Detection) => void,
+  onDetect?: (detection: Detection) => void;
   // The detection rate about once a second while running, and null once it stops
-  onFps?: (fps: number | null) => void,
+  onFps?: (fps: number | null) => void;
   // The board's corners, clockwise from the region's top left, when the board turns
-  onOrientation?: (corners: CornerName[]) => void,
+  onOrientation?: (corners: Corners<CornerName>) => void;
   // The region the recorder cropped to itself, when it changes (no region was given): null while it looks for the
   // board in the whole frame
-  onRoi?: (roi: Roi | null) => void,
+  onRoi?: (roi: Roi | null) => void;
   // A frame failed; detection carries on with the next
-  onError?: (error: RecorderError) => void
+  onError?: (error: RecorderError) => void;
 }
 
 // The moves to set, e.g. after a takeback, a new game or a move from an online opponent
 export interface GameChange {
-  moves: string,
-  start?: string,
-  fromOpponent?: boolean,
+  moves: string;
+  start?: string;
+  fromOpponent?: boolean;
   // The times to keep, if timed; by default the times of the moves the game still has
-  times?: number[]
+  times?: number[];
 }
 
 export interface Recorder {
-  readonly game: Game,
-  readonly running: boolean,
+  readonly game: Game;
+  readonly running: boolean;
   // Starts or resumes reading the board. A pause counts as no time at all, for move times or for corrections.
-  start: () => void,
-  pause: () => void,
+  start: () => void;
+  pause: () => void;
   // The board's region, or null to have the recorder find the board itself
-  setRoi: (roi: Roi | null) => void,
-  setVideo: (video: HTMLVideoElement) => void,
+  setRoi: (roi: Roi | null) => void;
+  setVideo: (video: HTMLVideoElement) => void;
   // The side the user plays in play mode, or null to read whichever side is to move
-  setColor: (color: Color | null) => void,
+  setColor: (color: Color | null) => void;
   // Changes the game other than by the board; the tracker starts again from it, with its moves taken as final
-  setGame: (change: GameChange) => void,
+  setGame: (change: GameChange) => void;
   // Starts a new game, and the tracker afresh, even if the game had no moves
-  reset: (start?: string) => void,
+  reset: (start?: string) => void;
   // The game so far as PGN, with any extra headers (e.g. White, Black, Event)
-  pgn: (headers?: Record<string, string>) => string,
-  // Stops for good
-  destroy: () => void
+  pgn: (headers?: Record<string, string>) => string;
+  // Stops for good; the other methods then do nothing, and pgn gives the last game's
+  destroy: () => void;
 }
 
 // Waits between loop ticks, in ms, when no detection is due sooner, about as often as animation frames
@@ -97,7 +96,7 @@ const createTicker = (onTick: () => void) => {
     after: (ms: number) => worker.postMessage(ms),
     stop: () => worker.terminate()
   };
-}
+};
 
 // requestVideoFrameCallback only fires for frames the page shows, so while the tab is hidden or the app is in the
 // background it stops, or (desktop Chrome) fires about once a second, though the video still has new frames to read.
@@ -108,66 +107,78 @@ const FRAME_STALL_MS = 1000;
 
 // Frames the video has decoded so far, or null where the browser doesn't count them
 const decodedFrames = (video: HTMLVideoElement): number | null =>
-  (typeof video.getVideoPlaybackQuality === "function") ? video.getVideoPlaybackQuality().totalVideoFrames : null;
+  typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality().totalVideoFrames : null;
 
-const sameGame =(a: Pick<Game, "start" | "moves" | "fromOpponent">, b: Pick<Game, "start" | "moves" | "fromOpponent">) =>
-  (a.start === b.start) && (a.moves === b.moves) && (a.fromOpponent === b.fromOpponent);
+const roiArray = (roi: Roi | null): Float64Array | undefined =>
+  roi === null ? undefined : Float64Array.of(roi.x, roi.y, roi.width, roi.height);
+
+const toRoi = (values: ArrayLike<number>): Roi => ({ x: values[0], y: values[1], width: values[2], height: values[3] });
+
+const fitArray = (fit: BoardFit | null): Float64Array | undefined =>
+  fit === null ? undefined : Float64Array.from([...fit.corners.flat(), fit.inliers, fit.sigma]);
+
+const colorCode = (color: Color | null): number => {
+  if (color === null) {
+    return -1;
+  }
+  return color === "white" ? 0 : 1;
+};
+
+// Kind of core.WasmStep
+const IGNORED = 0;
+const READ_AGAIN = 1;
+const NON_FINITE = 2;
 
 // Reads moves off a board in a video, a frame at a time, until destroyed. Starts paused: call start().
+// What is done with each frame read is the Rust core's (rust/core/src/session.rs); this runs the loop and the model.
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: the recorder's state is shared by the closures it returns
 export const createRecorder = (options: RecorderOptions): Recorder => {
   const { model, timed = true, play = false, maxFps = DEFAULT_MAX_FPS } = options;
   let video: HTMLVideoElement = options.video;
-  let roi: Roi | null = options.roi ?? null;
-  let color: Color | null = options.color ?? null;
-  let game: Game = newGame(options.start ?? START_FEN);
-
-  // Follows several ways the game may have gone, so a move can still be corrected a few seconds on. In play mode, it
-  // shows the user's move once it is certain, and the board may be behind the opponent's.
-  const makeTracker = (): MoveTracker => play ? new PlayTracker({ color }) : new BeamTracker();
-  let tracker = makeTracker();
-  // The crop the recorder keeps itself, with no region given
-  const autoCrop = new AutoCrop();
-  let autoRoi: Roi | null = null;
-  let playing: boolean = false;
-  let direction: number[] | null = null;
-  let orientationKey: string = "";
-  // Counts the times the board was looked for afresh, so a frame read before then is not used after
-  let resets: number = 0;
-  // Looks for the board afresh, e.g. in a new video, whose board may be elsewhere and turned another way
-  const resetAutoCrop = () => {
-    resets += 1;
-    autoCrop.reset();
-    if (autoRoi !== null) {
-      autoRoi = null;
+  const session = core.call(
+    () =>
+      new core.WasmSession(
+        options.start ?? START_FEN,
+        timed,
+        play,
+        colorCode(options.color ?? null),
+        model.locates,
+        roiArray(options.roi ?? null)
+      )
+  );
+  // The game as the session has it, made again only when it changes
+  const readGame = (): Game => ({
+    fen: session.gameFen(),
+    moves: session.gameMoves(),
+    start: session.gameStart(),
+    lastMove: session.gameLastMove(),
+    fromOpponent: session.gameFromOpponent(),
+    times: Array.from(session.gameTimes())
+  });
+  let game: Game = readGame();
+  // When the board is looked for afresh (a new region or video), the crop the session kept is dropped
+  const reportCropDropped = (dropped: boolean) => {
+    if (dropped) {
       options.onRoi?.(null);
     }
-    // Reported again from the next frame, even if it is the same
-    direction = null;
-    orientationKey = "";
-  }
+  };
   // Detections started since the FPS was last reported, which is about once a second
-  let fpsSince: number = 0;
-  let fpsFrames: number = 0;
+  let fpsSince = 0;
+  let fpsFrames = 0;
   let active = true;
   // When the next detection may start
-  let nextRunTime: number = 0;
+  let nextRunTime = 0;
   // Whether the video has shown a frame that has not been detected yet. Browsers without
   // requestVideoFrameCallback cannot tell, so every frame counts as new.
   let frameVideo: HTMLVideoElement | null = null;
   let frameCallbackId: number | undefined;
-  let newFrame: boolean = true;
+  let newFrame = true;
   // When requestVideoFrameCallback last fired, or the video was first watched
-  let lastFrameTime: number = 0;
+  let lastFrameTime = 0;
   // How many frames the video had decoded at the last read
   let readFrames: number | null = null;
-  // A clock that stops while detection is paused, in ms. The tracker runs on it, so a pause neither counts as time
-  // for its settings nor uses up the time a move can still be corrected in, and moves are timed on it, from where it
-  // was when detection last started on a game without moves.
-  let playClock: number = 0;
   // Whether detection was running at the last frame, to report when it stops
-  let running: boolean = false;
-  let lastTick: number | null = null;
-  let recordStart: number = 0;
+  let running = false;
 
   const watchFrames = (next: HTMLVideoElement | null) => {
     if (next === frameVideo) {
@@ -187,9 +198,9 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       newFrame = true;
       lastFrameTime = performance.now();
       frameCallbackId = next.requestVideoFrameCallback(onFrame);
-    }
+    };
     frameCallbackId = next.requestVideoFrameCallback(onFrame);
-  }
+  };
 
   const stopped = () => {
     if (running) {
@@ -197,10 +208,12 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
       fpsFrames = 0;
       running = false;
     }
-  }
+  };
 
+  // biome-ignore lint/complexity/noExcessiveLinesPerFunction: one frame's steps, in order
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: one frame's steps, in order
   const detectFrame = async (now: number) => {
-    newFrame = (frameCallbackId === undefined);
+    newFrame = frameCallbackId === undefined;
     readFrames = decodedFrames(video);
     const minFrameTime: number = 1000 / (maxFps * (video.playbackRate || 1));
     // Steps by the interval, so the frames a display ticks on do not round the rate down,
@@ -210,108 +223,93 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     // The real rate, from start to start, so it shows the cap and any time between detections
     if (fpsFrames === 0) {
       fpsSince = startTime;
-    } else if ((startTime - fpsSince) >= FPS_INTERVAL) {
-      options.onFps?.(1000 * fpsFrames / (startTime - fpsSince));
+    } else if (startTime - fpsSince >= FPS_INTERVAL) {
+      options.onFps?.((1000 * fpsFrames) / (startTime - fpsSince));
       fpsSince = startTime;
       fpsFrames = 0;
     }
     fpsFrames += 1;
 
-    const auto: boolean = (roi === null) && model.locates;
-    const resetsBefore: number = resets;
-    let detection = await model.detect(video, auto ? autoCrop.roi : roi);
-    // The board was looked for afresh while the frame was read (e.g. a new video started), so the frame is of the old
-    // one
-    if (resets !== resetsBefore) {
+    const epoch = session.epoch();
+    const crop = session.crop();
+    let detection = await model.detect(video, crop === undefined ? null : toRoi(crop));
+    const pass = (reading: Detection, reread: boolean): core.WasmStep => {
+      const args = [
+        epoch,
+        flatten(reading.update),
+        reading.direction === null ? undefined : Float64Array.from(reading.direction),
+        fitArray(reading.board),
+        video.videoWidth,
+        video.videoHeight
+      ] as const;
+      return core.call(() => (reread ? session.onReread(...args) : session.onRead(...args)));
+    };
+    // The session is freed on destroy, which may come while the model reads
+    if (!active) {
       return;
     }
-    // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in, whose
-    // fit decides (see AutoCrop.propose)
-    const proposed = auto ? autoCrop.propose(detection.board, video.videoWidth, video.videoHeight) : null;
-    if (proposed !== null) {
-      detection = await model.detect(video, proposed);
-      if (resets !== resetsBefore) {
+    let step = pass(detection, false);
+    // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in
+    const again = step.readAgain();
+    if (again !== undefined) {
+      step.free();
+      detection = await model.detect(video, toRoi(again));
+      if (!active) {
         return;
       }
+      step = pass(detection, true);
     }
-    const { update, board } = detection;
-    // A NaN would stay in the smoothed state for good, and no move scores above 0 against it
-    if (!update.every((square) => square.every(Number.isFinite))) {
-      console.warn("Skipped a frame with non-finite probabilities");
-      return;
-    }
-    // Paused or destroyed while the frame was read
-    if (!active || !playing) {
-      return;
-    }
-    running = true;
-    // Only reads of the board's crop with a good fit are used (see AutoCrop.update)
-    let useRead: boolean = true;
-    if (auto && (roi === null)) {
-      useRead = autoCrop.update(board, video.videoWidth, video.videoHeight, playClock);
-      if (autoCrop.roi !== autoRoi) {
-        autoRoi = autoCrop.roi;
-        options.onRoi?.(autoRoi);
+    try {
+      const kind = step.kind();
+      if (kind === NON_FINITE) {
+        // biome-ignore lint/suspicious/noConsole: a dropped frame isn't an error to report, but is worth seeing
+        console.warn("Skipped a frame with non-finite probabilities");
       }
-    }
-    // The board's own corners give its direction more surely than where the model looked. With a model that finds the
-    // board, a frame without a good fit has no direction: where the model looked is noise when no board is in view.
-    let newDirection: number[] | null = detection.direction;
-    if (model.locates) {
-      newDirection = goodFit(board) ? boardDirection(board.corners) : null;
-    }
-    // The first frame starts the smoothed direction, so it does not wait to climb from zero
-    if (newDirection?.every(Number.isFinite)) {
-      // Smoothed, so a board near 45 degrees does not flicker between orientations
-      direction = (direction === null) ? newDirection
-        : direction.map((d, i) => 0.5 * d + 0.5 * newDirection[i]);
-      const orientation = getOrientation(direction);
-      if (orientation.join() !== orientationKey) {
-        orientationKey = orientation.join();
-        options.onOrientation?.(orientation);
+      // Read before the board was looked for afresh, or paused while the frame was read
+      if (kind === IGNORED || kind === NON_FINITE || kind === READ_AGAIN) {
+        return;
       }
+      running = true;
+      if (step.roiChanged()) {
+        const roi = step.roi();
+        options.onRoi?.(roi === undefined ? null : toRoi(roi));
+      }
+      const orientation = step.orientation();
+      if (orientation !== undefined) {
+        options.onOrientation?.(orientation as Corners<CornerName>);
+      }
+      if (step.gameChanged()) {
+        game = readGame();
+        options.onUpdate?.(game);
+      }
+    } finally {
+      step.free();
     }
-    if (!useRead) {
-      options.onDetect?.(detection);
-      return;
-    }
-    const elapsed = timed ? (playClock - recordStart) : undefined;
-    const shown = tracker.update(update, playClock, game);
-    if (shown !== null) {
-      // A corrected move is timed from when it was played, which may be a few seconds back
-      const ago = shown.times.map((time) => (time === null) ? null : playClock - time);
-      const payload = makeUpdatePayload(shown.board);
-      game = { ...payload, start: game.start, times: updateTimes(game, payload.moves, elapsed, ago) };
-      options.onUpdate?.(game);
-    }
-
     options.onDetect?.(detection);
-  }
+  };
 
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: when to read: a new frame, more decoded, or a stall
   const loop = async () => {
     let ranDetection = false;
     try {
       watchFrames(video);
       const now: number = performance.now();
-      if (!playing) {
-        lastTick = null;
-        if (game.lastMove === "") {
-          recordStart = playClock;
-        }
-      } else {
-        playClock += (now - (lastTick ?? now)) * (video.playbackRate || 1);
-        lastTick = now;
-      }
+      session.tick(now, video.playbackRate);
       // The tracker keeps its ways the game may have gone over a pause. It starts again only when the game is
       // changed other than by it.
-      if (!playing || !videoReady(video)) {
+      if (!(session.playing() && videoReady(video))) {
         stopped();
-      } else if ((newFrame || (decodedFrames(video) ?? 0) > (readFrames ?? Infinity)
-        || (now - lastFrameTime) >= FRAME_STALL_MS) && now >= nextRunTime) {
+      } else if (
+        (newFrame ||
+          (decodedFrames(video) ?? 0) > (readFrames ?? Number.POSITIVE_INFINITY) ||
+          now - lastFrameTime >= FRAME_STALL_MS) &&
+        now >= nextRunTime
+      ) {
         ranDetection = true;
         await detectFrame(now);
       }
     } catch (error) {
+      // biome-ignore lint/suspicious/noConsole: the console shows the failure even when no onError is set
       console.error("Piece detection failed", error);
       options.onError?.(toRecorderError(error));
     } finally {
@@ -321,7 +319,7 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
         ticker.after(delay);
       }
     }
-  }
+  };
   const ticker = createTicker(() => {
     void loop();
   });
@@ -334,50 +332,77 @@ export const createRecorder = (options: RecorderOptions): Recorder => {
     get running() {
       return running;
     },
+    // After destroy the session is freed, so these do nothing, as a caller may still hold the recorder for a moment
     start: () => {
-      playing = true;
+      if (active) {
+        session.start();
+      }
     },
     pause: () => {
-      playing = false;
+      if (active) {
+        session.pause();
+      }
     },
     setRoi: (next) => {
-      roi = next;
-      // Looks for the board afresh if the region is cleared later
-      resetAutoCrop();
+      if (active) {
+        // Looks for the board afresh if the region is cleared later
+        reportCropDropped(session.setRoi(roiArray(next)));
+      }
     },
     setVideo: (next) => {
-      if (next !== video) {
-        resetAutoCrop();
+      if (active && next !== video) {
+        reportCropDropped(session.resetCrop());
       }
       video = next;
     },
     setColor: (next) => {
-      color = next;
-      if (tracker instanceof PlayTracker) {
-        tracker.setColor(next);
+      if (active) {
+        session.setColor(colorCode(next));
       }
     },
     setGame: (change) => {
-      const start: string = change.start ?? game.start;
-      const fromOpponent: boolean = change.fromOpponent ?? false;
-      if (sameGame(game, { start, moves: change.moves, fromOpponent })) {
+      if (
+        active &&
+        core.call(() =>
+          session.setGame(
+            change.moves,
+            change.start,
+            change.fromOpponent ?? false,
+            change.times === undefined ? undefined : Float64Array.from(change.times)
+          )
+        )
+      ) {
+        game = readGame();
+      }
+    },
+    reset: (start) => {
+      if (active) {
+        core.call(() => session.reset(start));
+        game = readGame();
+      }
+    },
+    pgn: (headers = {}) => {
+      if (!active) {
+        // The last game it had
+        return makePgn(game, headers);
+      }
+      const entries = Object.entries(headers);
+      return core.call(() =>
+        session.pgn(
+          entries.map(([key]) => key),
+          entries.map(([, value]) => value)
+        )
+      );
+    },
+    destroy: () => {
+      if (!active) {
         return;
       }
-      const board = makeBoard({ moves: change.moves, start });
-      // By default, the times of the moves the game still has
-      const kept: number[] = (start === game.start) ? keptTimes(game, board.moves) : [];
-      game = { ...makeUpdatePayload(board, fromOpponent), start, times: timed ? (change.times ?? kept) : [] };
-    },
-    reset: (start = game.start) => {
-      game = newGame(start);
-      tracker = makeTracker();
-    },
-    pgn: (headers = {}) => makePgn(game, headers),
-    destroy: () => {
       active = false;
-      playing = false;
       ticker.stop();
       watchFrames(null);
+      // A detection still reading checks active before it uses the session again
+      session.free();
     }
   };
-}
+};

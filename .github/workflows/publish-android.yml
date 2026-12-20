@@ -1,0 +1,44 @@
+# Publishes the Android library, net.chesscam:chesscam-core, to this repo's GitHub Packages when a GitHub release is
+# published, or when run by hand (Actions > Publish Android > Run workflow) on main to retry a version that failed to
+# publish. Its version is package.json's, as the npm package's is. GitHub Packages turns down a version it already has.
+name: Publish Android
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Lets GITHUB_TOKEN publish to this repo's packages
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the release tag matches package.json
+        if: github.event_name == 'release'
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The release is tagged $GITHUB_REF_NAME but package.json is $version"
+            exit 1
+          fi
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: 9.9.4
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      # The runner comes with the Android SDK and NDKs
+      - run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/build-ffi.sh android
+      - run: gradle -p android publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

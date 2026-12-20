@@ -1,87 +1,85 @@
-import { type Move, Position } from "../rules/position.js";
-import { makeSan, makeUci, parseSan, parseUci } from "../rules/san.js";
-import { parseMoveText } from "../rules/pgn.js";
+import { decodeMove, type Move, Position } from "../rules/position.js";
+import * as core from "../wasm/core.js";
 
-type HistoryEntry = { move: Move; san: string };
+interface HistoryEntry {
+  move: Move;
+  san: string;
+}
 
-const positionFromFen = (fen: string): Position => Position.fromFen(fen);
+// A board the core made, for the constructor to take instead of making one
+let adopted: core.WasmGameBoard | null = null;
 
-// A game from its start position, keeping the moves played so they can be numbered and undone
+// A board the core made, kept as it is
+export const wrapBoard = (board: core.WasmGameBoard): GameBoard => {
+  adopted = board;
+  return new GameBoard("");
+};
+
+// A game from its start position, keeping the moves played so they can be numbered and undone. It is held by the
+// core: `position` and `history` are copies.
 export class GameBoard {
-  readonly start: string;
-  readonly history: HistoryEntry[] = [];
-  #position: Position;
+  readonly #board: core.WasmGameBoard;
+  #history: HistoryEntry[] | null = null;
 
   constructor(start: string) {
-    this.start = start;
-    this.#position = positionFromFen(start);
+    const board = adopted;
+    adopted = null;
+    this.#board = board ?? core.call(() => new core.WasmGameBoard(start));
+  }
+
+  get start(): string {
+    return this.#board.start();
+  }
+
+  get history(): readonly HistoryEntry[] {
+    if (this.#history === null) {
+      const moves = this.#board.historyMoves();
+      this.#history = this.#board.historySans().map((san, i) => ({ move: decodeMove(moves[i]), san }));
+    }
+    return this.#history;
   }
 
   get position(): Position {
-    return this.#position;
+    return Position.wrap(this.#board.position());
   }
 
   get fen(): string {
-    return this.#position.fen();
+    return this.#board.fen();
   }
 
   // The last move in UCI, or "" before any move
   get lastMove(): string {
-    return (this.history.length === 0) ? "" : makeUci(this.history[this.history.length - 1].move);
+    return this.#board.lastMove();
   }
 
   // Numbered SAN from the start position, e.g. "1... e5 2. Nf3"
   get moves(): string {
-    const pos = positionFromFen(this.start);
-    let text = "";
-    this.history.forEach(({ move, san }, index) => {
-      if (pos.turn === "white") {
-        text += `${pos.fullmoves}. `;
-      } else if (index === 0) {
-        text += `${pos.fullmoves}... `;
-      }
-      text += `${san} `;
-      pos.play(move);
-    });
-    return text.trim();
+    return this.#board.moves();
   }
 
   // Each play returns the move, or null if it is not legal here
   playSan(san: string): Move | null {
-    const move = parseSan(this.#position, san);
-    return (move === undefined) ? null : this.#play(move, san);
+    return this.#played(this.#board.playSan(san));
   }
 
   playUci(uci: string): Move | null {
-    const move = parseUci(uci);
-    if (move === undefined || !this.#position.isLegal(move)) {
-      return null;
-    }
-    return this.#play(move, makeSan(this.#position, move));
+    return this.#played(this.#board.playUci(uci));
   }
 
   undo() {
-    if (this.history.pop() === undefined) {
-      return;
-    }
-    this.#position = positionFromFen(this.start);
-    for (const { move } of this.history) {
-      this.#position.play(move);
-    }
+    this.#board.undo();
+    this.#history = null;
   }
 
-  #play(move: Move, san: string): Move {
-    this.history.push({ move, san });
-    this.#position.play(move);
-    return move;
+  #played(code: number): Move | null {
+    if (code < 0) {
+      return null;
+    }
+    this.#history = null;
+    return decodeMove(code);
   }
 }
 
 // The board for a game's start position and moves (numbered SAN, as a Game keeps them)
-export const makeBoard = (game: { moves: string, start: string }): GameBoard => {
-  const board = new GameBoard(game.start);
-  for (const san of parseMoveText(game.moves)) {
-    board.playSan(san);
-  }
-  return board;
-}
+export const makeBoard = (game: { moves: string; start: string }): GameBoard =>
+  wrapBoard(core.call(() => core.WasmGameBoard.makeBoard(game.moves, game.start)));

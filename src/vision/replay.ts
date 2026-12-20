@@ -15,10 +15,10 @@ import { makeUpdatePayload, newGame } from "../game.js";
 const FRAME_SIZE: number = 64 * 13;
 
 export interface TimedMove {
-  uci: string,
-  san: string,
+  uci: string;
+  san: string;
   // When the move was first played, in seconds of video
-  time: number
+  time: number;
 }
 
 // Given each game shown, as it changes, whether to stop replaying there, e.g. once the game's true last move is
@@ -39,15 +39,21 @@ const retime = (shown: TimedMove[], sans: string[], time: number): TimedMove[] =
     if (played === null) {
       throw new Error(`Replayed an illegal move, ${san}`);
     }
-    return { uci, san, time: (index < kept) ? shown[index].time : time };
+    return { uci, san, time: index < kept ? shown[index].time : time };
   });
-}
+};
 
 // Replays a video's model outputs, one frame per 1 / fps seconds, through a tracker as findPieces runs it, from
 // `start` seconds (when someone would start detection): the game is kept as the store keeps it, and each game the
 // tracker shows replaces it. Returns the game shown at the end, with when each move was first played.
-export const replay = (probs: Float32Array, fps: number, start: number = 0,
-  tracker: MoveTracker = new BeamTracker(), until?: Until): TimedMove[] => {
+// biome-ignore lint/complexity/useMaxParams: public API, kept as published
+export const replay = (
+  probs: Float32Array,
+  fps: number,
+  start = 0,
+  tracker: MoveTracker = new BeamTracker(),
+  until?: Until
+): TimedMove[] => {
   let shown: TimedMove[] = [];
   let game: Game = { moves: "", fen: START_FEN, start: START_FEN, lastMove: "", fromOpponent: false, times: [] };
   for (let i = Math.ceil(start * fps); i < probs.length / FRAME_SIZE; i++) {
@@ -60,12 +66,18 @@ export const replay = (probs: Float32Array, fps: number, start: number = 0,
     if (move !== null) {
       const { board } = move;
       game = { ...game, moves: board.moves, fen: board.fen, lastMove: board.lastMove };
-      shown = retime(shown, move.board.history.map(({ san }) => san), time);
-      if (until?.(shown)) break;
+      shown = retime(
+        shown,
+        move.board.history.map(({ san }) => san),
+        time
+      );
+      if (until?.(shown)) {
+        break;
+      }
     }
   }
   return shown;
-}
+};
 
 // Seconds before the video shows each of the opponent's moves that Lichess sends it, by default: the time a player
 // takes to see the move and copy it onto the board
@@ -75,34 +87,34 @@ const DEFAULT_TAIL = 5;
 
 export interface PlayReplayOptions {
   // The colour the user plays on the board; the other side's moves come from Lichess
-  color: Color,
+  color: Color;
   // The true game from the standard start, as SAN, and when the video shows each move, in seconds
-  truth: string[],
-  truthTimes: number[],
+  truth: string[];
+  truthTimes: number[];
   // Seconds before the video shows an opponent's move that Lichess sends it (see DEFAULT_LEAD)
-  lead?: number,
+  lead?: number;
   // When to start, in seconds of video, as in replay
-  start?: number,
+  start?: number;
   // A PlayTracker by default
-  tracker?: MoveTracker,
+  tracker?: MoveTracker;
   // Seconds replayed after the last true move (see DEFAULT_TAIL)
-  tail?: number
+  tail?: number;
 }
 
 // A move the app sent Lichess: the ply it is for, as the index of its move in the game, and whether Lichess took it,
 // which it does when it is the user's turn there and the app's game agrees with Lichess's up to it
 export interface PlaySend {
-  ply: number,
-  san: string,
-  time: number,
-  accepted: boolean
+  ply: number;
+  san: string;
+  time: number;
+  accepted: boolean;
 }
 
 export interface PlayReplay {
-  sends: PlaySend[],
+  sends: PlaySend[];
   // When Lichess sent each of the opponent's moves, in seconds of video, or null for the user's moves and moves
   // never sent
-  received: (number | null)[]
+  received: (number | null)[];
 }
 
 // Replays a recorded game as play mode runs it, for scoring play mode: the user plays `color` on the board and the
@@ -115,11 +127,20 @@ export interface PlayReplay {
 //
 // The app's side follows findPieces and playSidebar: the tracker's moves go to the game, a move is sent when the
 // game's last move is the user's, once for each game, and Lichess's moves change the game unless it already has them.
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: one replay's state, shared by both sides' steps
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: follows findPieces and playSidebar step for step
 export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplayOptions): PlayReplay => {
-  const { color, truth, truthTimes, lead = DEFAULT_LEAD, start = 0, tail = DEFAULT_TAIL,
-    tracker = new PlayTracker({ color }) } = options;
+  const {
+    color,
+    truth,
+    truthTimes,
+    lead = DEFAULT_LEAD,
+    start = 0,
+    tail = DEFAULT_TAIL,
+    tracker = new PlayTracker({ color })
+  } = options;
   // From the standard start, White plays the even plies
-  const isUsers = (ply: number): boolean => ((ply % 2 === 0) ? "white" : "black") === color;
+  const isUsers = (ply: number): boolean => (ply % 2 === 0 ? "white" : "black") === color;
   let game: Game = newGame();
   // How many of the true game's moves Lichess has
   let held = 0;
@@ -131,7 +152,9 @@ export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplay
   const end = (truthTimes.at(-1) ?? 0) + tail;
   for (let i = Math.ceil(start * fps); i < probs.length / FRAME_SIZE; i++) {
     const time = i / fps;
-    if (time > end) break;
+    if (time > end) {
+      break;
+    }
     while (held < truth.length) {
       if (isUsers(held)) {
         // Not sent by the time the video shows the reply, so the replay goes on without it
@@ -141,9 +164,11 @@ export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplay
         }
         break;
       }
-      const previous = (held === 0) ? Number.NEGATIVE_INFINITY : (sentAt.get(held - 1) ?? Number.POSITIVE_INFINITY);
+      const previous = held === 0 ? Number.NEGATIVE_INFINITY : (sentAt.get(held - 1) ?? Number.POSITIVE_INFINITY);
       const due = Math.min(truthTimes[held], Math.max(truthTimes[held] - lead, previous));
-      if (time < due) break;
+      if (time < due) {
+        break;
+      }
       game = sync(game, truth.slice(0, held + 1));
       received[held] = time;
       held += 1;
@@ -164,7 +189,7 @@ export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplay
       continue;
     }
     lastSent = game.moves;
-    const accepted = (ply === held) && board.history.slice(0, ply).every(({ san }, k) => san === truth[k]);
+    const accepted = ply === held && board.history.slice(0, ply).every(({ san }, k) => san === truth[k]);
     sends.push({ ply, san: board.history[ply].san, time, accepted });
     if (accepted) {
       sentAt.set(ply, time);
@@ -172,7 +197,7 @@ export const replayPlay = (probs: Float32Array, fps: number, options: PlayReplay
     }
   }
   return { sends, received };
-}
+};
 
 // The game once Lichess sends the true moves `sans`, as gameSync makes it: unchanged if it already has them
 const sync = (game: Game, sans: string[]): Game => {
@@ -187,4 +212,4 @@ const sync = (game: Game, sans: string[]): Game => {
     }
   }
   return { ...game, ...makeUpdatePayload(board, true) };
-}
+};

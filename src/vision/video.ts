@@ -4,5 +4,5 @@ export const videoReady = (video: HTMLVideoElement | null): video is HTMLVideoEl
   if (video === null || video.videoWidth === 0 || video.videoHeight === 0 || video.readyState < 2 || video.seeking) {
     return false;
   }
-  return (video.srcObject !== null) || (video.currentSrc !== "");
-}
+  return video.srcObject !== null || video.currentSrc !== "";
+};

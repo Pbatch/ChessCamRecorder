@@ -1,7 +1,93 @@
-//! The pieces on the board. Squares are numbered 0 (a1) to 63 (h8): a1, b1, ..., h1, a2, ..., h8.
+//! Squares, pieces and the board.
 
-/// A square, 0 (a1) to 63 (h8)
-pub type Square = u8;
+use std::fmt;
+
+/// A square, a1 to h8, numbered 0 (a1) to 63 (h8): a1, b1, ..., h1, a2, ..., h8
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Square(u8);
+
+impl Square {
+    /// The square with this number, 0 (a1) to 63 (h8)
+    #[must_use]
+    pub const fn new(index: u8) -> Option<Self> {
+        if index < 64 { Some(Self(index)) } else { None }
+    }
+
+    /// The square on a file (0 for a to 7 for h) and a rank (0 for 1 to 7 for 8), both below 8
+    #[must_use]
+    pub const fn at(file: u8, rank: u8) -> Self {
+        Self((rank << 3 | file) & 63)
+    }
+
+    /// Every square, a1 to h8
+    pub fn all() -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator {
+        (0..64).map(Self)
+    }
+
+    /// The square's number, 0 (a1) to 63 (h8)
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The square's number, 0 (a1) to 63 (h8)
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self.0
+    }
+
+    /// The square's file, 0 (a) to 7 (h)
+    #[must_use]
+    pub const fn file(self) -> u8 {
+        self.0 & 7
+    }
+
+    /// The square's rank, 0 (1) to 7 (8)
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        self.0 >> 3
+    }
+
+    /// The square `files` to the right and `ranks` up, if it is on the board
+    #[must_use]
+    pub const fn offset(self, files: i8, ranks: i8) -> Option<Self> {
+        let file = self.file().cast_signed() + files;
+        let rank = self.rank().cast_signed() + ranks;
+        if file >= 0 && file < 8 && rank >= 0 && rank < 8 {
+            Some(Self::at(file.cast_unsigned(), rank.cast_unsigned()))
+        } else {
+            None
+        }
+    }
+
+    /// The square opposite, as the board turned half way round puts it
+    #[must_use]
+    pub const fn flip(self) -> Self {
+        Self(63 - self.0)
+    }
+
+    /// Whether the square is dark, as a1 is
+    #[must_use]
+    pub const fn is_dark(self) -> bool {
+        (self.file() + self.rank()).is_multiple_of(2)
+    }
+
+    /// The square a name such as "e4" names
+    #[must_use]
+    pub const fn parse(name: &str) -> Option<Self> {
+        match name.as_bytes() {
+            &[file @ b'a'..=b'h', rank @ b'1'..=b'8'] => Some(Self::at(file - b'a', rank - b'1')),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Square {
+    /// The square's name, e.g. "e4"
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}{}", char::from(b'a' + self.file()), char::from(b'1' + self.rank()))
+    }
+}
 
 /// A side
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,15 +108,6 @@ impl Color {
         }
     }
 
-    /// The first piece code of the colour: 1 for White, 7 for Black
-    #[must_use]
-    pub const fn base(self) -> i8 {
-        match self {
-            Self::White => 1,
-            Self::Black => 7,
-        }
-    }
-
     /// "white" or "black"
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -39,42 +116,47 @@ impl Color {
             Self::Black => "black",
         }
     }
+
+    /// Which way the side's pawns go: 1 rank up for White, 1 down for Black
+    #[must_use]
+    pub const fn forward(self) -> i8 {
+        match self {
+            Self::White => 1,
+            Self::Black => -1,
+        }
+    }
+
+    /// The side's back rank: 0 (1) for White, 7 (8) for Black
+    #[must_use]
+    pub const fn back_rank(self) -> u8 {
+        match self {
+            Self::White => 0,
+            Self::Black => 7,
+        }
+    }
 }
 
-/// Roles in code order: a piece's code is its role's index plus its colour's base
+/// What a piece is
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     /// A pawn
-    Pawn = 0,
+    Pawn,
     /// A knight
-    Knight = 1,
+    Knight,
     /// A bishop
-    Bishop = 2,
+    Bishop,
     /// A rook
-    Rook = 3,
+    Rook,
     /// A queen
-    Queen = 4,
+    Queen,
     /// A king
-    King = 5,
+    King,
 }
 
-/// The roles in code order
+/// The roles, pawn to king
 pub const ROLES: [Role; 6] = [Role::Pawn, Role::Knight, Role::Bishop, Role::Rook, Role::Queen, Role::King];
 
 impl Role {
-    /// The role's place in ROLES
-    #[must_use]
-    pub const fn index(self) -> i8 {
-        self as i8
-    }
-
-    /// The role at a place in ROLES, 0 to 5
-    #[must_use]
-    #[expect(clippy::cast_sign_loss, reason = "an index is 0 to 5")]
-    pub const fn from_index(index: i8) -> Self {
-        ROLES[index as usize]
-    }
-
     /// The role's name in lower case, e.g. "knight"
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -94,23 +176,24 @@ impl Role {
         ROLES.into_iter().find(|role| role.name() == name)
     }
 
-    /// The letter SAN gives the role, "" for a pawn
+    /// The role's letter in upper case, as SAN and FEN write it: P, N, B, R, Q or K
     #[must_use]
-    pub const fn letter(self) -> &'static str {
+    pub const fn letter(self) -> char {
         match self {
-            Self::Pawn => "",
-            Self::Knight => "N",
-            Self::Bishop => "B",
-            Self::Rook => "R",
-            Self::Queen => "Q",
-            Self::King => "K",
+            Self::Pawn => 'P',
+            Self::Knight => 'N',
+            Self::Bishop => 'B',
+            Self::Rook => 'R',
+            Self::Queen => 'Q',
+            Self::King => 'K',
         }
     }
 
-    /// The role a SAN or UCI letter names, of N, B, R, Q, K, either case
+    /// The role a letter names, either case
     #[must_use]
     pub const fn from_letter(letter: char) -> Option<Self> {
         match letter.to_ascii_uppercase() {
+            'P' => Some(Self::Pawn),
             'N' => Some(Self::Knight),
             'B' => Some(Self::Bishop),
             'R' => Some(Self::Rook),
@@ -121,68 +204,46 @@ impl Role {
     }
 }
 
-/// The files' letters, a to h
-pub const FILE_NAMES: &[u8; 8] = b"abcdefgh";
-
-/// The square's file, 0 (a) to 7 (h)
-#[inline]
-#[must_use]
-pub const fn square_file(square: Square) -> u8 {
-    square & 7
+/// A piece: its role and side
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Piece {
+    /// What it is
+    pub role: Role,
+    /// Whose it is
+    pub color: Color,
 }
 
-/// The square's rank, 0 (1) to 7 (8)
-#[inline]
-#[must_use]
-pub const fn square_rank(square: Square) -> u8 {
-    square >> 3
-}
-
-/// The square's name, e.g. "e4"
-#[must_use]
-pub fn make_square(square: Square) -> String {
-    let mut name = String::with_capacity(2);
-    name.push(FILE_NAMES[square_file(square) as usize] as char);
-    name.push((b'1' + square_rank(square)) as char);
-    name
-}
-
-/// The square a name such as "e4" names
-#[must_use]
-pub fn parse_square(name: &str) -> Option<Square> {
-    let bytes = name.as_bytes();
-    if bytes.len() != 2 || !(b'a'..=b'h').contains(&bytes[0]) || !(b'1'..=b'8').contains(&bytes[1]) {
-        return None;
+impl Piece {
+    /// A piece
+    #[must_use]
+    pub const fn new(role: Role, color: Color) -> Self {
+        Self { role, color }
     }
-    Some((bytes[0] - b'a') + 8 * (bytes[1] - b'1'))
-}
 
-/// A piece as a number: 0 for an empty square, 1-6 white pawn to king, 7-12 black pawn to king
-#[inline]
-#[must_use]
-pub const fn code(role: Role, color: Color) -> i8 {
-    role.index() + color.base()
-}
+    /// The piece's FEN letter: upper case for White, e.g. N, lower case for Black, e.g. n
+    #[must_use]
+    pub const fn letter(self) -> char {
+        match self.color {
+            Color::White => self.role.letter(),
+            Color::Black => self.role.letter().to_ascii_lowercase(),
+        }
+    }
 
-/// The role of a non-zero piece code
-#[inline]
-#[must_use]
-pub const fn role_of(code: i8) -> Role {
-    Role::from_index((code - 1) % 6)
-}
-
-/// The colour of a non-zero piece code
-#[inline]
-#[must_use]
-pub const fn color_of(code: i8) -> Color {
-    if code <= 6 { Color::White } else { Color::Black }
+    /// The piece a FEN letter names
+    #[must_use]
+    pub const fn from_letter(letter: char) -> Option<Self> {
+        let color = if letter.is_ascii_uppercase() { Color::White } else { Color::Black };
+        match Role::from_letter(letter) {
+            Some(role) => Some(Self { role, color }),
+            None => None,
+        }
+    }
 }
 
 /// The pieces on each square
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Board {
-    /// Each square's piece code, by square
-    pub squares: [i8; 64],
+    squares: [Option<Piece>; 64],
 }
 
 impl Default for Board {
@@ -195,86 +256,123 @@ impl Board {
     /// A board with no pieces
     #[must_use]
     pub const fn empty() -> Self {
-        Self { squares: [0; 64] }
+        Self { squares: [None; 64] }
     }
 
     /// The piece on a square
     #[must_use]
-    pub fn get(&self, square: Square) -> Option<(Role, Color)> {
-        let piece = self.squares[square as usize];
-        (piece != 0).then(|| (role_of(piece), color_of(piece)))
+    pub const fn get(&self, square: Square) -> Option<Piece> {
+        self.squares[square.index()]
     }
 
-    /// Whether a square has a piece
+    /// Puts a piece on a square, or empties it
+    pub const fn set(&mut self, square: Square, piece: Option<Piece>) {
+        self.squares[square.index()] = piece;
+    }
+
+    /// Takes the piece off a square
+    pub const fn take(&mut self, square: Square) -> Option<Piece> {
+        self.squares[square.index()].take()
+    }
+
+    /// Each square with its piece, if any, a1 to h8
+    pub fn squares(&self) -> impl Iterator<Item = (Square, Option<Piece>)> + '_ {
+        Square::all().zip(self.squares)
+    }
+
+    /// Each piece with its square, a1 to h8
+    pub fn pieces(&self) -> impl Iterator<Item = (Square, Piece)> + '_ {
+        self.squares().filter_map(|(square, piece)| Some((square, piece?)))
+    }
+
+    /// The square of a piece, the first from a1 if there are several
     #[must_use]
-    pub const fn has(&self, square: Square) -> bool {
-        self.squares[square as usize] != 0
+    pub fn find(&self, piece: Piece) -> Option<Square> {
+        self.pieces().find(|&(_, p)| p == piece).map(|(square, _)| square)
     }
 
-    /// Puts a piece on a square
-    pub const fn set(&mut self, square: Square, role: Role, color: Color) {
-        self.squares[square as usize] = code(role, color);
+    /// How many of a piece there are
+    #[must_use]
+    pub fn count(&self, piece: Piece) -> usize {
+        self.pieces().filter(|&(_, p)| p == piece).count()
     }
-}
 
-const FEN_LETTERS: &[u8; 12] = b"PNBRQKpnbrqk";
-
-/// The board part of a FEN, rank 8 first
-#[must_use]
-pub fn make_board_fen(board: &Board) -> String {
-    let mut ranks: Vec<String> = Vec::with_capacity(8);
-    for rank in (0..8).rev() {
-        let mut text = String::new();
-        let mut empty = 0;
-        for file in 0..8 {
-            let piece = board.squares[8 * rank + file];
-            if piece == 0 {
-                empty += 1;
-                continue;
-            }
-            if empty > 0 {
-                text.push_str(&empty.to_string());
-                empty = 0;
-            }
-            #[expect(clippy::cast_sign_loss, reason = "a piece code is 1 to 12")]
-            let letter = FEN_LETTERS[(piece - 1) as usize];
-            text.push(letter as char);
-        }
-        if empty > 0 {
-            text.push_str(&empty.to_string());
-        }
-        ranks.push(text);
-    }
-    ranks.join("/")
-}
-
-/// The board a FEN's board part sets out, rank 8 first
-#[must_use]
-pub fn parse_board_fen(text: &str) -> Option<Board> {
-    let mut board = Board::empty();
-    let ranks: Vec<&str> = text.split('/').collect();
-    if ranks.len() != 8 {
-        return None;
-    }
-    for (i, rank) in ranks.iter().enumerate() {
-        let mut file = 0usize;
-        for c in rank.chars() {
-            if ('1'..='8').contains(&c) {
-                file += (c as u8 - b'0') as usize;
-            } else {
-                let letter = FEN_LETTERS.iter().position(|&l| l as char == c)?;
-                if file > 7 {
-                    return None;
+    /// The board part of a FEN, rank 8 first
+    #[must_use]
+    pub fn fen(&self) -> String {
+        let ranks: Vec<String> = (0..8)
+            .rev()
+            .map(|rank| {
+                let mut text = String::new();
+                let mut empty = 0;
+                for file in 0..8 {
+                    match self.get(Square::at(file, rank)) {
+                        None => empty += 1,
+                        Some(piece) => {
+                            if empty > 0 {
+                                text += &empty.to_string();
+                                empty = 0;
+                            }
+                            text.push(piece.letter());
+                        }
+                    }
                 }
-                #[expect(clippy::cast_possible_truncation, reason = "there are 12 letters")]
-                let letter = letter as i8;
-                board.squares[8 * (7 - i) + file] = letter + 1;
-                file += 1;
-            }
-        }
-        if file != 8 {
+                if empty > 0 {
+                    text += &empty.to_string();
+                }
+                text
+            })
+            .collect();
+        ranks.join("/")
+    }
+
+    /// The board a FEN's board part sets out, rank 8 first
+    #[must_use]
+    pub fn from_fen(text: &str) -> Option<Self> {
+        let mut board = Self::empty();
+        let ranks: Vec<&str> = text.split('/').collect();
+        if ranks.len() != 8 {
             return None;
         }
+        for (rank, row) in (0..8).rev().zip(ranks) {
+            let mut file = 0u8;
+            for c in row.chars() {
+                if let Some(skip) = c.to_digit(10).filter(|n| (1..=8).contains(n)) {
+                    file += u8::try_from(skip).ok()?;
+                } else {
+                    let piece = Piece::from_letter(c)?;
+                    if file > 7 {
+                        return None;
+                    }
+                    board.set(Square::at(file, rank), Some(piece));
+                    file += 1;
+                }
+            }
+            if file != 8 {
+                return None;
+            }
+        }
+        Some(board)
     }
-    Some(board)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_squares() {
+        let e4 = Square::parse("e4").unwrap();
+        assert_eq!((e4.file(), e4.rank(), e4.to_string()), (4, 3, "e4".to_string()));
+        assert_eq!(e4.offset(3, 4), Square::parse("h8"));
+        assert_eq!(e4.offset(4, 0), None);
+        assert_eq!(Square::parse("i1"), None);
+    }
+
+    #[test]
+    fn reads_and_writes_board_fen() {
+        let fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR";
+        assert_eq!(Board::from_fen(fen).unwrap().fen(), fen);
+        assert_eq!(Board::from_fen("8/8/8/8/8/8/8/9"), None);
+    }
 }

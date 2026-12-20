@@ -7,8 +7,7 @@
 //! moves when the board comes near its edge, drifts or changes size (the camera moved), and is dropped when no board
 //! has been fitted for a while (the camera was knocked, or the board taken away).
 
-use crate::fit::{BoardFit, MIN_INLIERS, Roi, bounding_box, convex, good_fit};
-use crate::js;
+use crate::fit::{BoardFit, MIN_INLIERS, Point, Roi, bounding_box, convex, good_fit};
 
 /// Padding of the crop on every side, as a fraction of the board's box (30% in all), as the model was tested with
 pub const PAD: f64 = 0.15;
@@ -31,7 +30,7 @@ pub const PROPOSE_SIGMA: f64 = 1.5;
 /// The board's box `b` padded by `pad` of its size on every side, and above by at least `top_width_pad` of its width
 #[must_use]
 pub fn pad_box(b: Roi, pad: f64, top_width_pad: f64) -> Roi {
-    let pad_top = js::max(pad * b.height, top_width_pad * b.width);
+    let pad_top = (pad * b.height).max(top_width_pad * b.width);
     Roi {
         x: b.x - pad * b.width,
         y: b.y - pad_top,
@@ -137,7 +136,7 @@ impl AutoCrop {
         self.last_good = now;
     }
 
-    fn drifted(&self, corners: &[[f64; 2]; 4]) -> bool {
+    fn drifted(&self, corners: &[Point; 4]) -> bool {
         let (Some(roi), Some(anchor)) = (self.roi, self.anchor) else { return false };
         let b = bounding_box(corners);
         let gap = [
@@ -147,11 +146,10 @@ impl AutoCrop {
             (roi.y + roi.height - b.y - b.height) / roi.height,
         ]
         .into_iter()
-        .fold(f64::INFINITY, js::min);
-        let shift = js::hypot(
-            b.x + b.width / 2.0 - anchor.x - anchor.width / 2.0,
-            b.y + b.height / 2.0 - anchor.y - anchor.height / 2.0,
-        ) / anchor.width;
+        .fold(f64::INFINITY, f64::min);
+        let shift = (b.x + b.width / 2.0 - anchor.x - anchor.width / 2.0)
+            .hypot(b.y + b.height / 2.0 - anchor.y - anchor.height / 2.0)
+            / anchor.width;
         let size = b.width / anchor.width;
         gap < EDGE_GAP || shift > MAX_SHIFT || size > MAX_SIZE_CHANGE || size < 1.0 / MAX_SIZE_CHANGE
     }

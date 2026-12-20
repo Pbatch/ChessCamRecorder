@@ -1,7 +1,6 @@
 //! PGN move text: reading the SAN from it, and writing a game.
 
 use crate::board::Color;
-use crate::js;
 use crate::position::Outcome;
 
 /// Replaces each match of `open` ... `close` (with no `close` between) by a space, as /\{[^}]*\}/g does
@@ -101,9 +100,9 @@ pub const fn make_outcome(outcome: Option<Outcome>) -> &'static str {
 /// Seconds as H:MM:SS, for [%emt] and [%clk]
 #[must_use]
 pub fn make_clock(seconds: f64) -> String {
-    let whole = js::max(0.0, js::round(seconds));
-    let pad = |n: f64| format!("{:0>2}", js::int_string(n));
-    format!("{}:{}:{}", js::int_string((whole / 3600.0).floor()), pad((whole / 60.0).floor() % 60.0), pad(whole % 60.0))
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "rounded, and at least 0")]
+    let whole = seconds.round().max(0.0) as u64;
+    format!("{}:{:02}:{:02}", whole / 3600, whole / 60 % 60, whole % 60)
 }
 
 /// A move as a PGN writes it
@@ -117,7 +116,7 @@ pub struct PgnMove {
 /// A PGN: the tags in order, a blank line, then the moves numbered from `fullmoves` with `turn` to play first, and the
 /// result
 #[must_use]
-pub fn write_pgn(headers: &[(String, String)], moves: &[PgnMove], turn: Color, fullmoves: f64, result: &str) -> String {
+pub fn write_pgn(headers: &[(String, String)], moves: &[PgnMove], turn: Color, fullmoves: u32, result: &str) -> String {
     let lines: Vec<String> = headers
         .iter()
         .map(|(key, value)| format!("[{key} \"{}\"]", value.replace('\\', "\\\\").replace('"', "\\\"")))
@@ -127,16 +126,16 @@ pub fn write_pgn(headers: &[(String, String)], moves: &[PgnMove], turn: Color, f
     let mut number = fullmoves;
     for (index, mv) in moves.iter().enumerate() {
         if white {
-            tokens.push(format!("{}.", js::int_string(number)));
+            tokens.push(format!("{number}."));
         } else if index == 0 {
-            tokens.push(format!("{}...", js::int_string(number)));
+            tokens.push(format!("{number}..."));
         }
         tokens.push(mv.san.clone());
         if let Some(comment) = &mv.comment {
             tokens.push(format!("{{ {comment} }}"));
         }
         if !white {
-            number += 1.0;
+            number += 1;
         }
         white = !white;
     }

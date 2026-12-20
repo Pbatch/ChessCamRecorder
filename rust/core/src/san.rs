@@ -1,14 +1,14 @@
 //! Moves as UCI and SAN.
 
-use crate::board::{FILE_NAMES, Role, make_square, parse_square, role_of, square_file, square_rank};
+use crate::board::{Role, Square};
 use crate::position::{Move, Position};
 
 /// e.g. e2e4, e7e8q, e1g1 for castling
 #[must_use]
 pub fn make_uci(mv: Move) -> String {
-    let mut uci = make_square(mv.from) + &make_square(mv.to);
+    let mut uci = format!("{}{}", mv.from, mv.to);
     if let Some(promotion) = mv.promotion {
-        uci.push_str(&promotion.letter().to_lowercase());
+        uci.push(promotion.letter().to_ascii_lowercase());
     }
     uci
 }
@@ -19,60 +19,63 @@ pub fn parse_uci(uci: &str) -> Option<Move> {
     if !(uci.len() == 4 || uci.len() == 5) || !uci.is_ascii() {
         return None;
     }
-    let from = parse_square(&uci[0..2])?;
-    let to = parse_square(&uci[2..4])?;
-    let promotion = match uci.as_bytes().get(4) {
+    let from = Square::parse(&uci[0..2])?;
+    let to = Square::parse(&uci[2..4])?;
+    let promotion = match uci[4..].chars().next() {
         None => None,
-        Some(b'n') => Some(Role::Knight),
-        Some(b'b') => Some(Role::Bishop),
-        Some(b'r') => Some(Role::Rook),
-        Some(b'q') => Some(Role::Queen),
+        Some(letter @ ('n' | 'b' | 'r' | 'q')) => Role::from_letter(letter),
         Some(_) => return None,
     };
     Some(Move { from, to, promotion })
 }
 
+/// Whether a move is castling: the king moving two squares
+fn is_castling(position: &Position, mv: Move) -> bool {
+    position.board.get(mv.from).is_some_and(|p| p.role == Role::King) && mv.from.file().abs_diff(mv.to.file()) == 2
+}
+
 /// The move in SAN, e.g. Nbd7, exd5, O-O, e8=Q+, Qh4#. The move must be legal.
 #[must_use]
 pub fn make_san(pos: &Position, mv: Move) -> String {
-    let squares = &pos.board.squares;
-    let piece = squares[mv.from as usize];
-    let role = role_of(piece);
-    let mut san: String;
-    if role == Role::King && (i16::from(mv.to) - i16::from(mv.from)).abs() == 2 {
-        san = (if mv.to > mv.from { "O-O" } else { "O-O-O" }).to_string();
+    let Some(piece) = pos.board.get(mv.from) else { return String::new() };
+    let mut san = String::new();
+    if is_castling(pos, mv) {
+        san += if mv.to > mv.from { "O-O" } else { "O-O-O" };
     } else {
-        let capture =
-            squares[mv.to as usize] != 0 || (role == Role::Pawn && square_file(mv.from) != square_file(mv.to));
-        if role == Role::Pawn {
-            san =
-                if capture { format!("{}x", FILE_NAMES[square_file(mv.from) as usize] as char) } else { String::new() };
+        let pawn = piece.role == Role::Pawn;
+        let capture = pos.board.get(mv.to).is_some() || (pawn && mv.from.file() != mv.to.file());
+        let from = mv.from.to_string();
+        let (file, rank) = from.split_at(1);
+        if pawn {
+            if capture {
+                san += file;
+            }
         } else {
-            san = role.letter().to_string();
+            san.push(piece.role.letter());
             // Other pieces of the same kind that could go to the same square
             let others: Vec<Move> = pos
                 .legal_moves()
                 .into_iter()
-                .filter(|m| m.to == mv.to && m.from != mv.from && squares[m.from as usize] == piece)
+                .filter(|m| m.to == mv.to && m.from != mv.from && pos.board.get(m.from) == Some(piece))
                 .collect();
             if !others.is_empty() {
-                let same_rank = others.iter().any(|m| square_rank(m.from) == square_rank(mv.from));
-                let same_file = others.iter().any(|m| square_file(m.from) == square_file(mv.from));
+                let same_rank = others.iter().any(|m| m.from.rank() == mv.from.rank());
+                let same_file = others.iter().any(|m| m.from.file() == mv.from.file());
                 if same_rank || !same_file {
-                    san.push(FILE_NAMES[square_file(mv.from) as usize] as char);
+                    san += file;
                 }
                 if same_file {
-                    san.push((b'1' + square_rank(mv.from)) as char);
+                    san += rank;
                 }
             }
-            if capture {
-                san.push('x');
-            }
         }
-        san.push_str(&make_square(mv.to));
+        if capture {
+            san.push('x');
+        }
+        san += &mv.to.to_string();
         if let Some(promotion) = mv.promotion {
             san.push('=');
-            san.push_str(promotion.letter());
+            san.push(promotion.letter());
         }
     }
     let mut after = pos.clone();
@@ -89,7 +92,7 @@ struct SanParts {
     role: Option<char>,
     file: Option<u8>,
     rank: Option<u8>,
-    to: u8,
+    to: Square,
     promotion: Option<char>,
 }
 
@@ -148,7 +151,7 @@ fn match_san(text: &str) -> Option<SanParts> {
                     if !('a'..='h').contains(&f) || !('1'..='8').contains(&r) {
                         continue;
                     }
-                    let to = (f as u8 - b'a') + 8 * (r as u8 - b'1');
+                    let to = Square::at(f as u8 - b'a', r as u8 - b'1');
                     let m = l + 2;
                     // (?:=?([NBRQnbrq]))? then the end: the group first (with = first), then without it
                     let mut promotions: Vec<(usize, Option<char>)> = Vec::new();
@@ -182,16 +185,13 @@ fn match_san(text: &str) -> Option<SanParts> {
 pub fn parse_san(pos: &Position, san: &str) -> Option<Move> {
     let text = san.trim_end_matches(['+', '#', '!', '?']);
     let legal = pos.legal_moves();
-    let squares = &pos.board.squares;
-    let castle: i16 = match text {
-        "O-O" | "0-0" => 2,
-        "O-O-O" | "0-0-0" => -2,
-        _ => 0,
+    let king_side = match text {
+        "O-O" | "0-0" => Some(true),
+        "O-O-O" | "0-0-0" => Some(false),
+        _ => None,
     };
-    if castle != 0 {
-        return legal.into_iter().find(|m| {
-            role_of(squares[m.from as usize]) == Role::King && i16::from(m.to) - i16::from(m.from) == castle
-        });
+    if let Some(king_side) = king_side {
+        return legal.into_iter().find(|&m| is_castling(pos, m) && (m.to > m.from) == king_side);
     }
     let parts = match_san(text)?;
     let role = match parts.role {
@@ -205,19 +205,18 @@ pub fn parse_san(pos: &Position, san: &str) -> Option<Move> {
     let to = parts.to;
     let candidates: Vec<Move> = legal
         .into_iter()
-        .filter(|m| {
+        .filter(|&m| {
             m.to == to
-                && squares[m.from as usize] != 0
-                && role_of(squares[m.from as usize]) == role
+                && pos.board.get(m.from).is_some_and(|p| p.role == role)
                 && m.promotion == promotion
                 // A pawn's move names its file only when it captures
                 && parts.file.map_or_else(
-                    || role != Role::Pawn || square_file(m.from) == square_file(to),
-                    |file| square_file(m.from) == file,
+                    || role != Role::Pawn || m.from.file() == to.file(),
+                    |file| m.from.file() == file,
                 )
-                && parts.rank.is_none_or(|rank| square_rank(m.from) == rank)
+                && parts.rank.is_none_or(|rank| m.from.rank() == rank)
                 // Castling is only written O-O, never as the king's move
-                && !(role == Role::King && (i16::from(m.to) - i16::from(m.from)).abs() == 2)
+                && !is_castling(pos, m)
         })
         .collect();
     if candidates.len() == 1 { Some(candidates[0]) } else { None }

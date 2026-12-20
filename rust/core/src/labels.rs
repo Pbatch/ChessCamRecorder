@@ -1,10 +1,10 @@
-//! The model's labels for a square, as the trackers number them: black pieces, white pieces, then the empty square.
+//! The model's labels for a square: black pieces, white pieces, then the empty square, each in its own order.
 
-use crate::board::{Color, Role, code, color_of, role_of};
+use crate::board::{Board, Piece};
 
-/// The labels' letters, in label order
+/// The labels' letters, in label order: b, k, n, p, q, r, B, K, N, P, Q, R, .
 const LETTERS: &[u8; NUM_LABELS] = b"bknpqrBKNPQR.";
-/// b, k, n, p, q, r, B, K, N, P, Q, R, .
+/// How many labels there are
 pub const NUM_LABELS: usize = 13;
 /// The label of an empty square
 pub const EMPTY: u8 = label_of(b'.');
@@ -12,47 +12,30 @@ pub const EMPTY: u8 = label_of(b'.');
 pub const BLACK_KING: u8 = label_of(b'k');
 /// The label of the white king
 pub const WHITE_KING: u8 = label_of(b'K');
-/// The role of each label, modulo 6
-const LABEL_ROLES: [Role; 6] = [Role::Bishop, Role::King, Role::Knight, Role::Pawn, Role::Queen, Role::Rook];
 /// A 64x13 frame of the model's probabilities, in square order (a1..h8), one row per square
 pub const FRAME_LEN: usize = 64 * NUM_LABELS;
 
-/// The label of a piece
+/// The label of a square holding `piece`, EMPTY for none
 #[must_use]
-pub fn piece_to_label(role: Role, color: Color) -> u8 {
-    let offset = label_at(LABEL_ROLES.iter().position(|&r| r == role).unwrap_or(0));
-    if color == Color::White { 6 + offset } else { offset }
-}
-
-/// The piece of a label other than EMPTY
-#[must_use]
-pub const fn label_to_piece(label: u8) -> (Role, Color) {
-    (LABEL_ROLES[(label % 6) as usize], if label > 5 { Color::White } else { Color::Black })
-}
-
-/// The label of a piece code, EMPTY for 0
-#[must_use]
-pub fn code_to_label(piece: i8) -> u8 {
-    if piece == 0 { EMPTY } else { piece_to_label(role_of(piece), color_of(piece)) }
-}
-
-/// The piece code of a label, 0 for EMPTY
-#[must_use]
-pub const fn label_to_code(label: u8) -> i8 {
-    if label == EMPTY {
-        0
-    } else {
-        let (role, color) = label_to_piece(label);
-        code(role, color)
+pub const fn label(piece: Option<Piece>) -> u8 {
+    match piece {
+        None => EMPTY,
+        Some(piece) => label_of(piece.letter() as u8),
     }
 }
 
-/// Each square's label in a position's board
+/// The piece a label shows, None for EMPTY
 #[must_use]
-pub fn labels_of(squares: &[i8; 64]) -> [u8; 64] {
+pub const fn piece(label: u8) -> Option<Piece> {
+    if label as usize >= LETTERS.len() { None } else { Piece::from_letter(LETTERS[label as usize] as char) }
+}
+
+/// Each square's label
+#[must_use]
+pub fn labels_of(board: &Board) -> [u8; 64] {
     let mut out = [EMPTY; 64];
-    for (square, &piece) in squares.iter().enumerate() {
-        out[square] = code_to_label(piece);
+    for (square, piece) in board.squares() {
+        out[square.index()] = label(piece);
     }
     out
 }
@@ -61,19 +44,16 @@ pub fn labels_of(squares: &[i8; 64]) -> [u8; 64] {
 #[must_use]
 pub fn letter_to_label(letter: char) -> Option<u8> {
     let byte = u8::try_from(letter).ok()?;
-    (0..LETTERS.len()).find(|&i| LETTERS[i] == byte).map(label_at)
+    LETTERS.contains(&byte).then(|| label_of(byte))
 }
 
-/// The label of a letter in LETTERS, at compile time
+/// The label of a letter in LETTERS
 pub(crate) const fn label_of(letter: u8) -> u8 {
     let mut i = 0;
-    while LETTERS[i] != letter {
+    while i < NUM_LABELS - 1 && LETTERS[i] != letter {
         i += 1;
     }
-    label_at(i)
-}
-
-#[expect(clippy::cast_possible_truncation, reason = "there are 13 labels")]
-const fn label_at(i: usize) -> u8 {
-    i as u8
+    #[expect(clippy::cast_possible_truncation, reason = "there are 13 labels")]
+    let label = i as u8;
+    label
 }

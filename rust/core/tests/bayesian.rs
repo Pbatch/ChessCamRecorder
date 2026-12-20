@@ -2,15 +2,14 @@
 #![expect(clippy::unwrap_used, reason = "the helpers fail the test on a bad fixture")]
 #![expect(clippy::cast_precision_loss, reason = "frame counts are small")]
 
-use std::sync::Arc;
-
 use chesscam_core::START_FEN;
-use chesscam_core::bayesian::{BayesianTracker, DEFAULT_BAYESIAN_OPTIONS, TrackerGame, TrackerMove};
-use chesscam_core::board::parse_square;
-use chesscam_core::game_board::{GameBoard, make_board};
-use chesscam_core::labels::{EMPTY, FRAME_LEN, NUM_LABELS, code_to_label, letter_to_label};
-use chesscam_core::moves::{MovesPair, get_moves_pairs};
+use chesscam_core::bayesian::{BayesianTracker, DEFAULT_BAYESIAN_OPTIONS, TrackerMove};
+use chesscam_core::board::Square;
+use chesscam_core::game_board::GameBoard;
+use chesscam_core::labels::{EMPTY, FRAME_LEN, NUM_LABELS, labels_of, letter_to_label};
+use chesscam_core::moves::lines;
 use chesscam_core::position::{Position, parse_fen};
+use chesscam_core::san::make_san;
 
 const AFTER_E4: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
 const AFTER_E4_E5: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
@@ -23,15 +22,16 @@ const UNSURE: f64 = (1.0 - SURE) / (NUM_LABELS as f64 - 1.0);
 
 fn one_hot(fen: &str) -> Vec<f64> {
     let board = parse_fen(fen).unwrap().board;
+    let labels = labels_of(&board);
     let mut state = vec![UNSURE; FRAME_LEN];
     for square in 0..64 {
-        state[square * NUM_LABELS + code_to_label(board.squares[square]) as usize] = SURE;
+        state[square * NUM_LABELS + labels[square] as usize] = SURE;
     }
     state
 }
 
-fn sq(name: &str) -> usize {
-    parse_square(name).unwrap() as usize
+const fn sq(name: &str) -> usize {
+    Square::parse(name).unwrap().index()
 }
 
 fn set_row(state: &mut [f64], square: usize, values: &[(u8, f64)]) {
@@ -43,45 +43,55 @@ fn set_row(state: &mut [f64], square: usize, values: &[(u8, f64)]) {
     }
 }
 
-/// The game as the tracker follows it: the board and the moves and replies from its position
+/// A tracker and the game it follows, playing its moves as the beam would
 struct Followed {
     board: GameBoard,
-    pairs: Arc<Vec<MovesPair>>,
+    tracker: BayesianTracker,
 }
 
 impl Followed {
     fn new(moves: &str, start: &str) -> Self {
-        let board = make_board(moves, start).unwrap();
-        let pairs = Arc::new(get_moves_pairs(board.position()));
-        Self { board, pairs }
+        let board = GameBoard::from_moves(start, moves).unwrap();
+        let tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS, &lines(board.position()), board.position());
+        Self { board, tracker }
     }
 
-    fn update(&self, tracker: &mut BayesianTracker, frame: &[f64], now: f64) -> Option<TrackerMove> {
-        tracker.update(frame, now, TrackerGame { moves_pairs: &self.pairs, position: self.board.position() })
+    /// The tracker's move for a frame, in SAN
+    fn update(&mut self, frame: &[f64], now: f64) -> Option<Shown> {
+        let san = |mv| make_san(self.board.position(), mv);
+        let shown = match self.tracker.update(frame, now)? {
+            TrackerMove::Greedy(mv) => Shown::Greedy(mv.map(san)),
+            TrackerMove::Played(mv) => {
+                let shown = Shown::Played(san(mv));
+                self.board.play(mv);
+                self.tracker.advance(&lines(self.board.position()), self.board.position());
+                shown
+            }
+        };
+        Some(shown)
     }
+}
 
-    fn play(&mut self, san: &str) {
-        self.board.play_san(san);
-        self.pairs = Arc::new(get_moves_pairs(self.board.position()));
-    }
+/// A tracker's move, in SAN
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    Played(String),
+    Greedy(Option<String>),
 }
 
 /// Runs a tracker over frames of each FEN in turn, playing its moves as the app would. Returns the moves shown at the
 /// end, with when each was first shown, in seconds.
 fn track(fps: f64, scenes: &[(&str, usize)]) -> Vec<(String, f64)> {
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
     let mut game = Followed::new("", START_FEN);
     let mut shown: Vec<(String, f64)> = Vec::new();
     let frames: Vec<&str> = scenes.iter().flat_map(|&(fen, count)| std::iter::repeat_n(fen, count)).collect();
     for (i, fen) in frames.into_iter().enumerate() {
         let time = i as f64 / fps;
-        let Some(mv) = game.update(&mut tracker, &one_hot(fen), 1000.0 * time) else { continue };
+        let Some(mv) = game.update(&one_hot(fen), 1000.0 * time) else { continue };
         let mut sans: Vec<String> = game.board.history.iter().map(|e| e.san.clone()).collect();
-        let (san, greedy) = match &mv {
-            TrackerMove::Played(san) => (Some(san.clone()), false),
-            TrackerMove::Greedy(san) => (san.clone(), true),
-        };
-        sans.extend(san.clone());
+        if let Shown::Greedy(san) = mv {
+            sans.extend(san);
+        }
         // Moves shown before keep their times, up to the first that changed
         let kept = sans.iter().enumerate().position(|(k, s)| shown.get(k).map(|(x, _)| x) != Some(s));
         shown = sans
@@ -89,9 +99,6 @@ fn track(fps: f64, scenes: &[(&str, usize)]) -> Vec<(String, f64)> {
             .enumerate()
             .map(|(k, s)| if kept.is_none_or(|kept| k < kept) { shown[k].clone() } else { (s.clone(), time) })
             .collect();
-        if !greedy {
-            game.play(&san.unwrap());
-        }
     }
     shown
 }
@@ -138,28 +145,30 @@ fn retracts_a_provisional_move_when_the_board_returns_to_the_start() {
 
 #[test]
 fn never_plays_a_move_for_good_from_a_single_frame_of_another_position() {
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
-    let game = Followed::new("", START_FEN);
+    let mut game = Followed::new("", START_FEN);
     let frames =
         [(START_FEN, 4), (AFTER_E4_E5, 1), (START_FEN, 12)].iter().flat_map(|&(f, n)| std::iter::repeat_n(f, n));
     for (i, fen) in frames.enumerate() {
-        if let Some(mv) = game.update(&mut tracker, &one_hot(fen), 250.0 * i as f64) {
-            assert!(matches!(mv, TrackerMove::Greedy(_)));
+        if let Some(mv) = game.update(&one_hot(fen), 250.0 * i as f64) {
+            assert!(matches!(mv, Shown::Greedy(_)));
         }
     }
 }
 
 /// The moves the tracker returns over 40 frames of a FEN, from the start position
-fn returned(fen: &str) -> Vec<TrackerMove> {
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
-    let game = Followed::new("", START_FEN);
-    (0..40).filter_map(|i| game.update(&mut tracker, &one_hot(fen), 250.0 * f64::from(i))).collect()
+fn returned(fen: &str) -> Vec<Shown> {
+    let mut game = Followed::new("", START_FEN);
+    (0..40).filter_map(|i| game.update(&one_hot(fen), 250.0 * f64::from(i))).collect()
 }
 
 #[test]
 fn shows_a_move_provisionally_until_its_reply_is_seen() {
-    assert_eq!(returned(AFTER_E4), [TrackerMove::Greedy(Some("e4".into()))]);
-    assert_eq!(returned(AFTER_E4_E5), [TrackerMove::Greedy(Some("e4".into())), TrackerMove::Played("e4".into())]);
+    assert_eq!(returned(AFTER_E4), [Shown::Greedy(Some("e4".into()))]);
+    // and then shows the reply, which has no reply of its own yet
+    assert_eq!(
+        returned(AFTER_E4_E5),
+        [Shown::Greedy(Some("e4".into())), Shown::Played("e4".into()), Shown::Greedy(Some("e5".into()))]
+    );
 }
 
 #[test]
@@ -170,10 +179,9 @@ fn does_not_play_a_move_whose_destination_the_frames_dont_show() {
     for square in [sq("e3"), sq("e4")] {
         set_row(&mut frame, square, &[(EMPTY, 0.5), (pawn, 0.5)]);
     }
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
-    let game = Followed::new("", START_FEN);
+    let mut game = Followed::new("", START_FEN);
     for i in 0..40 {
-        assert_eq!(game.update(&mut tracker, &frame, 250.0 * f64::from(i)), None);
+        assert_eq!(game.update(&frame, 250.0 * f64::from(i)), None);
     }
 }
 
@@ -191,24 +199,22 @@ fn turned(fen: &str) -> Vec<f64> {
 #[test]
 fn ignores_frames_read_turned_round() {
     let fen = "7k/8/8/8/3K4/8/8/8 w - - 0 1";
-    let game = Followed::new("", fen);
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
+    let mut game = Followed::new("", fen);
     for i in 0..40 {
-        assert_eq!(game.update(&mut tracker, &turned(fen), 250.0 * f64::from(i)), None);
+        assert_eq!(game.update(&turned(fen), 250.0 * f64::from(i)), None);
     }
 }
 
 #[test]
 fn plays_a_move_among_frames_read_turned_round() {
-    let game = Followed::new("", START_FEN);
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
-    let moves: Vec<TrackerMove> = (0..40)
+    let mut game = Followed::new("", START_FEN);
+    let moves: Vec<Shown> = (0..40)
         .filter_map(|i| {
             let frame = if i % 3 == 0 { one_hot(AFTER_E4) } else { turned(AFTER_E4) };
-            game.update(&mut tracker, &frame, 250.0 * f64::from(i))
+            game.update(&frame, 250.0 * f64::from(i))
         })
         .collect();
-    assert_eq!(moves, [TrackerMove::Greedy(Some("e4".into()))]);
+    assert_eq!(moves, [Shown::Greedy(Some("e4".into()))]);
 }
 
 #[test]
@@ -228,16 +234,12 @@ fn plays_a_promotion_as_a_queen_when_the_frames_cant_tell_which_piece() {
         }
     };
     let mut game = Followed::new("", before);
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
     let mut played: Vec<String> = Vec::new();
     let mut shown: Option<String> = None;
     for i in 0..48 {
-        match game.update(&mut tracker, &frame(i), 250.0 * i as f64) {
-            Some(TrackerMove::Greedy(san)) => shown = san,
-            Some(TrackerMove::Played(san)) => {
-                game.play(&san);
-                played.push(san);
-            }
+        match game.update(&frame(i), 250.0 * i as f64) {
+            Some(Shown::Greedy(san)) => shown = san,
+            Some(Shown::Played(san)) => played.push(san),
             None => {}
         }
     }
@@ -251,8 +253,7 @@ fn plays_checkmate_for_good_without_waiting_for_a_reply() {
     let mate = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
     let cleared = "rnb1kbnr/pppp1ppp/8/4p1q1/6P1/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
     let mut game = Followed::new("", before);
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
-    let mut moves: Vec<TrackerMove> = Vec::new();
+    let mut moves: Vec<Shown> = Vec::new();
     for i in 0..48 {
         let fen = if i < 8 {
             before
@@ -261,22 +262,17 @@ fn plays_checkmate_for_good_without_waiting_for_a_reply() {
         } else {
             cleared
         };
-        let Some(mv) = game.update(&mut tracker, &one_hot(fen), 250.0 * f64::from(i)) else { continue };
-        if let TrackerMove::Played(san) = &mv {
-            game = Followed::new(san, before);
-        }
-        moves.push(mv);
+        moves.extend(game.update(&one_hot(fen), 250.0 * f64::from(i)));
     }
-    assert_eq!(moves, [TrackerMove::Played("Qh4#".into())]);
+    assert_eq!(moves, [Shown::Played("Qh4#".into())]);
 }
 
 #[test]
 fn takes_uncertain_frames_as_no_evidence() {
     let uniform = vec![1.0 / NUM_LABELS as f64; FRAME_LEN];
-    let game = Followed::new("", START_FEN);
-    let mut tracker = BayesianTracker::new(DEFAULT_BAYESIAN_OPTIONS);
+    let mut game = Followed::new("", START_FEN);
     for i in 0..40 {
-        assert_eq!(game.update(&mut tracker, &uniform, 250.0 * f64::from(i)), None);
+        assert_eq!(game.update(&uniform, 250.0 * f64::from(i)), None);
     }
 }
 

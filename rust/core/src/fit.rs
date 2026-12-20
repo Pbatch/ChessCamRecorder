@@ -3,8 +3,6 @@
 //!
 //! Board units: (0, 0) is a8's outer corner, x runs along the files a->h and y along the ranks 8->1, one per square.
 
-use crate::js;
-
 /// A region of the video, in video pixels
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Roi {
@@ -18,11 +16,17 @@ pub struct Roi {
     pub height: f64,
 }
 
+/// A point, or a direction, as x, y
+pub type Point = [f64; 2];
+
+/// A homography, row by row
+pub type Homography = [[f64; 3]; 3];
+
 /// Where the board is in the video, and how sure the fit is
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardFit {
     /// The board's outer corners in video pixels: a8, h8, h1, a1
-    pub corners: [[f64; 2]; 4],
+    pub corners: [Point; 4],
     /// Squares whose position agrees with the fitted board, of 64. Few agree when a hand covers the board.
     pub inliers: u32,
     /// How sure the model is of where the squares are: their median sigma, in squares of the fitted board
@@ -40,11 +44,9 @@ const ITERATIONS: usize = 10;
 /// Cauchy scale, in sigmas: a square this far off counts half
 const CAUCHY_SCALE: f64 = 2.0;
 
-type Matrix = Vec<Vec<f64>>;
-
 /// Whether the four corners make a convex shape, as a board seen by a camera does: each turn along them is the same way
 #[must_use]
-pub fn convex(corners: &[[f64; 2]; 4]) -> bool {
+pub fn convex(corners: &[Point; 4]) -> bool {
     let turns: Vec<f64> = (0..4)
         .map(|i| {
             let c = corners[i];
@@ -64,10 +66,10 @@ pub fn good_fit(fit: Option<&BoardFit>) -> bool {
 }
 
 /// Board corners, clockwise from a8's, in board units
-const OUTER: [[f64; 2]; 4] = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+const OUTER: [Point; 4] = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
 
 /// Square centres in FEN order (a8..h1), in board units
-fn centres() -> [[f64; 2]; 64] {
+fn centres() -> [Point; 64] {
     let mut out = [[0.0; 2]; 64];
     for i in 0..64u8 {
         out[usize::from(i)] = [f64::from(i % 8) + 0.5, f64::from(i / 8) + 0.5];
@@ -75,54 +77,50 @@ fn centres() -> [[f64; 2]; 64] {
     out
 }
 
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
-    a.iter()
-        .map(|row| (0..b[0].len()).map(|j| row.iter().enumerate().fold(0.0, |sum, (k, v)| sum + v * b[k][j])).collect())
-        .collect()
+fn multiply(a: &Homography, b: &Homography) -> Homography {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
 }
 
 #[expect(clippy::many_single_char_names, reason = "a to i are the matrix's entries, as in the textbook formula")]
-fn invert3(m: &Matrix) -> Matrix {
-    let (a, b, c) = (m[0][0], m[0][1], m[0][2]);
-    let (d, e, f) = (m[1][0], m[1][1], m[1][2]);
-    let (g, h, i) = (m[2][0], m[2][1], m[2][2]);
+fn invert3(m: &Homography) -> Homography {
+    let [[a, b, c], [d, e, f], [g, h, i]] = *m;
     let big_a = e * i - f * h;
     let big_b = -(d * i - f * g);
     let big_c = d * h - e * g;
     let det = a * big_a + b * big_b + c * big_c;
-    vec![
-        vec![big_a / det, -(b * i - c * h) / det, (b * f - c * e) / det],
-        vec![big_b / det, (a * i - c * g) / det, -(a * f - c * d) / det],
-        vec![big_c / det, -(a * h - b * g) / det, (a * e - b * d) / det],
+    [
+        [big_a / det, -(b * i - c * h) / det, (b * f - c * e) / det],
+        [big_b / det, (a * i - c * g) / det, -(a * f - c * d) / det],
+        [big_c / det, -(a * h - b * g) / det, (a * e - b * d) / det],
     ]
 }
 
 /// A point mapped by a homography
 #[must_use]
 #[expect(clippy::many_single_char_names, reason = "the usual names for a homography's coordinates")]
-pub fn project(h: &Matrix, p: [f64; 2]) -> [f64; 2] {
+pub fn project(h: &Homography, p: Point) -> Point {
     let [x, y] = p;
     let w = h[2][0] * x + h[2][1] * y + h[2][2];
     [(h[0][0] * x + h[0][1] * y + h[0][2]) / w, (h[1][0] * x + h[1][1] * y + h[1][2]) / w]
 }
 
 /// Hartley normalisation: moves the points' mean to the origin and their mean distance from it to sqrt(2)
-fn normaliser(points: &[[f64; 2]]) -> Matrix {
+fn normaliser(points: &[Point]) -> Homography {
     #[expect(clippy::cast_precision_loss, reason = "there are 64 points")]
     let n = points.len() as f64;
-    let mx = points.iter().fold(0.0, |s, p| s + p[0]) / n;
-    let my = points.iter().fold(0.0, |s, p| s + p[1]) / n;
-    let mean = points.iter().fold(0.0, |s, p| s + js::hypot(p[0] - mx, p[1] - my)) / n;
-    let s = std::f64::consts::SQRT_2 / js::or(mean, 1.0);
-    vec![vec![s, 0.0, -s * mx], vec![0.0, s, -s * my], vec![0.0, 0.0, 1.0]]
+    let mx = points.iter().map(|p| p[0]).sum::<f64>() / n;
+    let my = points.iter().map(|p| p[1]).sum::<f64>() / n;
+    let mean = points.iter().map(|p| (p[0] - mx).hypot(p[1] - my)).sum::<f64>() / n;
+    let s = std::f64::consts::SQRT_2 / if mean > 0.0 { mean } else { 1.0 };
+    [[s, 0.0, -s * mx], [0.0, s, -s * my], [0.0, 0.0, 1.0]]
 }
 
 /// The unit eigenvector of a symmetric matrix with the smallest eigenvalue, by Jacobi rotations
 #[expect(clippy::many_single_char_names, reason = "the usual names in the Jacobi eigenvalue algorithm")]
-fn smallest_eigenvector(input: &Matrix) -> Vec<f64> {
-    let n = input.len();
-    let mut a = input.clone();
-    let mut v: Matrix = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
+fn smallest_eigenvector<const N: usize>(input: &[[f64; N]; N]) -> [f64; N] {
+    let n = N;
+    let mut a = *input;
+    let mut v: [[f64; N]; N] = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }));
     for _ in 0..50 {
         let mut off = 0.0;
         for p in 0..n {
@@ -139,7 +137,8 @@ fn smallest_eigenvector(input: &Matrix) -> Vec<f64> {
                     continue;
                 }
                 let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
-                let t = js::sign(js::or(theta, 1.0)) / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let sign = if theta < 0.0 { -1.0 } else { 1.0 };
+                let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
                 let c = 1.0 / (t * t + 1.0).sqrt();
                 let s = t * c;
                 for k in 0..n {
@@ -166,17 +165,17 @@ fn smallest_eigenvector(input: &Matrix) -> Vec<f64> {
             best = i;
         }
     }
-    v.iter().map(|row| row[best]).collect()
+    v.map(|row| row[best])
 }
 
 /// The homography taking the square centres to `points` that best fits them weighted by `weights` (direct linear
 /// transform, on normalised points)
 #[expect(clippy::many_single_char_names, reason = "the usual names in the direct linear transform")]
-fn weighted_homography(points: &[[f64; 2]], weights: &[f64]) -> Matrix {
+fn weighted_homography(points: &[Point], weights: &[f64]) -> Homography {
     let centres = centres();
     let ta = normaliser(&centres);
     let tb = normaliser(points);
-    let mut ata: Matrix = vec![vec![0.0; 9]; 9];
+    let mut ata = [[0.0f64; 9]; 9];
     let mut add_row = |row: [f64; 9]| {
         for i in 0..9 {
             for j in i..9 {
@@ -197,17 +196,20 @@ fn weighted_homography(points: &[[f64; 2]], weights: &[f64]) -> Matrix {
         }
     }
     let hv = smallest_eigenvector(&ata);
-    let hn: Matrix = vec![hv[0..3].to_vec(), hv[3..6].to_vec(), hv[6..9].to_vec()];
+    let hn = [[hv[0], hv[1], hv[2]], [hv[3], hv[4], hv[5]], [hv[6], hv[7], hv[8]]];
     let h = multiply(&multiply(&invert3(&tb), &hn), &ta);
     let scale = h[2][2];
-    h.iter().map(|row| row.iter().map(|value| value / scale).collect()).collect()
+    h.map(|row| row.map(|value| value / scale))
 }
 
 /// Fits the board to the model's square positions, (x, y, sigma) per square in FEN order in [0, 1] input coordinates,
 /// from a read of `rect` of the video (in video pixels). None when no board can be fitted.
 #[must_use]
 pub fn fit_board(positions: &[f32], rect: Roi) -> Option<BoardFit> {
-    let mut points: Vec<[f64; 2]> = Vec::with_capacity(64);
+    if !positions[..64 * 3].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut points: Vec<Point> = Vec::with_capacity(64);
     let mut sigmas: Vec<f64> = Vec::with_capacity(64);
     let scale = f64::midpoint(rect.width, rect.height);
     for i in 0..64 {
@@ -215,14 +217,14 @@ pub fn fit_board(positions: &[f32], rect: Roi) -> Option<BoardFit> {
             rect.x + f64::from(positions[3 * i]) * rect.width,
             rect.y + f64::from(positions[3 * i + 1]) * rect.height,
         ]);
-        sigmas.push(js::max(f64::from(positions[3 * i + 2]) * scale, 1e-6));
+        sigmas.push((f64::from(positions[3 * i + 2]) * scale).max(1e-6));
     }
-    if !points.iter().all(|p| p.iter().all(|v| v.is_finite())) || !sigmas.iter().all(|s| s.is_finite()) {
+    if !points.iter().flatten().all(|v| v.is_finite()) || !sigmas.iter().all(|s| s.is_finite()) {
         return None;
     }
     let centres = centres();
     let mut weights: Vec<f64> = sigmas.iter().map(|s| 1.0 / s).collect();
-    let mut h: Matrix = Vec::new();
+    let mut h: Homography = [[0.0; 3]; 3];
     let mut residuals: Vec<f64> = Vec::new();
     for _ in 0..ITERATIONS {
         h = weighted_homography(&points, &weights);
@@ -231,7 +233,7 @@ pub fn fit_board(positions: &[f32], rect: Roi) -> Option<BoardFit> {
             .enumerate()
             .map(|(k, &c)| {
                 let [x, y] = project(&h, c);
-                js::hypot(x - points[k][0], y - points[k][1]) / sigmas[k]
+                (x - points[k][0]).hypot(y - points[k][1]) / sigmas[k]
             })
             .collect();
         weights = residuals
@@ -243,16 +245,16 @@ pub fn fit_board(positions: &[f32], rect: Roi) -> Option<BoardFit> {
             })
             .collect();
     }
-    let corners: [[f64; 2]; 4] = OUTER.map(|c| project(&h, c));
+    let corners = OUTER.map(|c| project(&h, c));
     if !corners.iter().all(|c| c.iter().all(|v| v.is_finite())) {
         return None;
     }
     let side = (0..4).fold(0.0, |sum, i| {
         let (c, n) = (corners[i], corners[(i + 1) % 4]);
-        sum + js::hypot(n[0] - c[0], n[1] - c[1])
+        sum + (n[0] - c[0]).hypot(n[1] - c[1])
     }) / 32.0;
     let mut sorted = sigmas.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(f64::total_cmp);
     let sigma = f64::midpoint(sorted[31], sorted[32]) / side;
     #[expect(clippy::cast_possible_truncation, reason = "of 64 squares")]
     let inliers = residuals.iter().filter(|&&r| r < INLIER_SIGMAS).count() as u32;
@@ -260,27 +262,33 @@ pub fn fit_board(positions: &[f32], rect: Roi) -> Option<BoardFit> {
 }
 
 /// The rectangle around a board's corners
-pub fn bounding_box(corners: &[[f64; 2]; 4]) -> Roi {
+#[must_use]
+pub fn bounding_box(corners: &[Point; 4]) -> Roi {
     let xs = corners.map(|c| c[0]);
     let ys = corners.map(|c| c[1]);
-    let x = xs.iter().copied().fold(f64::INFINITY, js::min);
-    let y = ys.iter().copied().fold(f64::INFINITY, js::min);
-    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, js::max);
-    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, js::max);
+    let x = xs.into_iter().fold(f64::INFINITY, f64::min);
+    let y = ys.into_iter().fold(f64::INFINITY, f64::min);
+    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
     Roi { x, y, width: max_x - x, height: max_y - y }
 }
 
 /// Direction of rank 8 in video pixels, from the board's corners
 #[must_use]
-pub fn board_direction(corners: &[[f64; 2]; 4]) -> [f64; 2] {
+pub fn board_direction(corners: &[Point; 4]) -> Point {
     let [a8, h8, h1, a1] = *corners;
-    let up = [(a8[0] + h8[0] - h1[0] - a1[0]) / 2.0, (a8[1] + h8[1] - h1[1] - a1[1]) / 2.0];
-    let norm = js::or(js::hypot(up[0], up[1]), 1.0);
-    [up[0] / norm, up[1] / norm]
+    unit([(a8[0] + h8[0] - h1[0] - a1[0]) / 2.0, (a8[1] + h8[1] - h1[1] - a1[1]) / 2.0])
 }
 
-/// A homography as the flat row-major 9 values it is passed around as
+/// A direction scaled to length 1, or left as it is if it has no length
 #[must_use]
-pub fn matrix(values: &[f64]) -> Matrix {
-    vec![values[0..3].to_vec(), values[3..6].to_vec(), values[6..9].to_vec()]
+pub fn unit(p: Point) -> Point {
+    let norm = p[0].hypot(p[1]);
+    if norm > 0.0 { [p[0] / norm, p[1] / norm] } else { p }
+}
+
+/// A homography from the 9 values it is passed around as, row by row
+#[must_use]
+pub const fn homography(values: &[f64]) -> Homography {
+    [[values[0], values[1], values[2]], [values[3], values[4], values[5]], [values[6], values[7], values[8]]]
 }

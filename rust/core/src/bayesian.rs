@@ -13,10 +13,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::js;
-use crate::labels::{EMPTY, FRAME_LEN, NUM_LABELS, labels_of};
-use crate::moves::MovesPair;
-use crate::position::Position;
+use crate::board::Square;
+use crate::labels::{FRAME_LEN, NUM_LABELS, labels_of};
+use crate::moves::{Changes, Line};
+use crate::position::{Move, Position};
 
 /// How the tracker weighs the frames
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,24 +43,13 @@ pub const MAX_INTERVAL: f64 = 1000.0;
 /// Minimum probability before taking log, for numerical safety
 const LOG_FLOOR: f64 = 1e-6;
 
-/// The game as the tracker sees it: the position it looks for moves from, and the moves and replies from there.
-///
-/// The pairs must be new (another Arc) for each new position, as that is how the tracker knows the game has moved on.
-#[derive(Clone, Copy, Debug)]
-pub struct TrackerGame<'a> {
-    /// The moves and replies from `position`
-    pub moves_pairs: &'a Arc<Vec<MovesPair>>,
-    /// The position the tracker looks for moves from
-    pub position: &'a Position,
-}
-
-/// A move to play. A greedy move is shown provisionally, until its reply confirms it; `san: None` retracts it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A move to play. A greedy move is shown provisionally, until its reply confirms it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackerMove {
-    /// A move, in SAN, played for good
-    Played(String),
-    /// A move, in SAN, shown provisionally, or None to retract the one shown
-    Greedy(Option<String>),
+    /// A move played for good
+    Played(Move),
+    /// A move shown provisionally, or None to retract the one shown
+    Greedy(Option<Move>),
 }
 
 /// One way the game may have gone on since the last move played: a move, or a move and its reply
@@ -68,12 +57,12 @@ pub enum TrackerMove {
 struct Hypothesis {
     /// Its first move, as an index into firsts
     first: usize,
-    /// The reply's UCI, for a pair
-    second: Option<String>,
+    /// The reply, for a pair
+    second: Option<Move>,
     /// For a pair, the index of the hypothesis of its first move alone
     parent: usize,
-    squares: Vec<u8>,
-    labels: Vec<u8>,
+    /// The squares it changes, each with the label it ends with
+    changes: Changes,
 }
 
 /// What a tracker works out once per position, shared by its clones
@@ -82,8 +71,8 @@ struct Hypotheses {
     list: Vec<Hypothesis>,
     /// The label on each square in the position the hypotheses start from
     root: Vec<u8>,
-    /// Each first move's SAN
-    firsts: Vec<String>,
+    /// Each first move
+    firsts: Vec<Move>,
     /// Each first move's group: the same move, but for the piece a pawn promotes to
     groups: Vec<usize>,
     group_count: usize,
@@ -97,15 +86,14 @@ struct Hypotheses {
 #[derive(Clone, Debug)]
 pub struct BayesianTracker {
     options: BayesianOptions,
-    moves_pairs: Option<Arc<Vec<MovesPair>>>,
     hypotheses: Arc<Hypotheses>,
     /// The share of no move, and of each way
     none: f64,
     belief: Vec<f64>,
-    /// The move just played for good, until the game moves on to the position after it
-    played: Option<String>,
+    /// The move just played for good, until the tracker moves on to the position after it
+    played: Option<Move>,
     /// The move shown provisionally, if any
-    shown: Option<String>,
+    shown: Option<Move>,
     /// When the last frame came, in ms
     last_time: Option<f64>,
     /// How well the last frame fitted the game so far: its log-probability given the position, with every way the
@@ -116,15 +104,15 @@ pub struct BayesianTracker {
 /// Each square's log-probability of each label in one frame
 pub fn frame_logs(update: &[f64], logs: &mut [f64; FRAME_LEN]) {
     for (i, &p) in update.iter().take(FRAME_LEN).enumerate() {
-        logs[i] = js::ln(js::max(p, LOG_FLOOR));
+        logs[i] = p.max(LOG_FLOOR).ln();
     }
 }
 
 /// log(e^a + e^b), without overflow
 #[must_use]
 pub fn mix(a: f64, b: f64) -> f64 {
-    let top = js::max(a, b);
-    if top == f64::NEG_INFINITY { top } else { top + js::ln(js::exp(a - top) + js::exp(b - top)) }
+    let top = a.max(b);
+    if top == f64::NEG_INFINITY { top } else { top + ((a - top).exp() + (b - top).exp()).ln() }
 }
 
 /// The index of the largest value, the first on a tie
@@ -139,12 +127,11 @@ fn largest(values: &[f64]) -> usize {
 }
 
 impl BayesianTracker {
-    /// A tracker that starts from the position of its first frame
+    /// A tracker looking for moves from `position`, whose moves and replies are `lines`
     #[must_use]
-    pub fn new(options: BayesianOptions) -> Self {
-        Self {
+    pub fn new(options: BayesianOptions, lines: &[Line], position: &Position) -> Self {
+        let mut tracker = Self {
             options,
-            moves_pairs: None,
             hypotheses: Arc::new(Hypotheses::default()),
             none: 1.0,
             belief: Vec::new(),
@@ -152,7 +139,15 @@ impl BayesianTracker {
             shown: None,
             last_time: None,
             frame_log_likelihood: 0.0,
-        }
+        };
+        tracker.start(lines, position);
+        tracker
+    }
+
+    /// Looks on from the position after the move this tracker just played, whose moves and replies are `lines`. The
+    /// ways through that move carry their share over.
+    pub fn advance(&mut self, lines: &[Line], position: &Position) {
+        self.start(lines, position);
     }
 
     /// How well the last frame fitted the game so far, as a log-probability
@@ -161,13 +156,13 @@ impl BayesianTracker {
         self.frame_log_likelihood
     }
 
-    /// Goes on as if `san` had not been played: drops every way through it, shares the rest out again, and returns
+    /// Goes on as if `mv` had not been played: drops every way through it, shares the rest out again, and returns
     /// the share it had, which a tracker that played it (a clone from before) takes instead
-    pub fn exclude(&mut self, san: &str) -> f64 {
+    pub fn exclude(&mut self, mv: Move) -> f64 {
         let h = &self.hypotheses;
         let mut dropped = 0.0;
         for (i, hypothesis) in h.list.iter().enumerate() {
-            if h.firsts[hypothesis.first] == san {
+            if h.firsts[hypothesis.first] == mv {
                 dropped += self.belief[i];
                 self.belief[i] = 0.0;
             }
@@ -185,17 +180,13 @@ impl BayesianTracker {
     }
 
     /// `update` is a 64x13 frame in square order, unsmoothed, and `now` the frame's time in ms
-    #[expect(clippy::too_many_lines, reason = "keeps the TypeScript's update line for line")]
-    pub fn update(&mut self, update: &[f64], now: f64, game: TrackerGame) -> Option<TrackerMove> {
+    #[expect(clippy::too_many_lines, reason = "one pass over the hypotheses, in steps")]
+    pub fn update(&mut self, update: &[f64], now: f64) -> Option<TrackerMove> {
         // The first frame counts as one at the usual rate
-        let interval =
-            self.last_time.map_or(REFERENCE_INTERVAL, |last| js::min(js::max(now - last, 0.0), MAX_INTERVAL));
+        let interval = self.last_time.map_or(REFERENCE_INTERVAL, |last| (now - last).clamp(0.0, MAX_INTERVAL));
         self.last_time = Some(now);
-        let same = self.moves_pairs.as_ref().is_some_and(|pairs| Arc::ptr_eq(pairs, game.moves_pairs));
-        if !same {
-            self.start(&game);
-        } else if self.played.is_some() {
-            // The game has not moved on from the move just played yet
+        if self.played.is_some() {
+            // Waiting to look on from the position after the move just played
             return None;
         }
         let h = Arc::clone(&self.hypotheses);
@@ -203,9 +194,7 @@ impl BayesianTracker {
         let BayesianOptions { threshold, flip_chance, .. } = self.options;
         // The settings for the time since the last frame
         let steps = interval / REFERENCE_INTERVAL;
-        #[expect(clippy::float_cmp, reason = "the usual interval takes move_chance as it is, as the TypeScript did")]
-        let move_chance =
-            if steps == 1.0 { self.options.move_chance } else { 1.0 - js::pow(1.0 - self.options.move_chance, steps) };
+        let move_chance = 1.0 - (1.0 - self.options.move_chance).powf(steps);
         let belief = &self.belief;
 
         // A little of each way's share moves on to the next move
@@ -237,8 +226,8 @@ impl BayesianTracker {
                 turned += at(63 - square, root[square]);
             }
         }
-        let upright_prior = js::ln(1.0 - flip_chance);
-        let turned_prior = js::ln(flip_chance);
+        let upright_prior = (1.0 - flip_chance).ln();
+        let turned_prior = flip_chance.ln();
         let unchanged = if flip_chance > 0.0 { mix(upright_prior + upright, turned_prior + turned) } else { upright };
         self.frame_log_likelihood = steps * unchanged;
         if n == 0 {
@@ -248,13 +237,12 @@ impl BayesianTracker {
         let mut evidence = vec![0.0f64; n];
         let mut top = 0.0f64;
         for i in 0..n {
-            let Hypothesis { squares, labels, .. } = &h.list[i];
             let mut sum = 0.0;
             let mut turned_sum = 0.0;
-            for k in 0..squares.len() {
-                let square = squares[k] as usize;
-                sum += at(square, labels[k]) - at(square, root[square]);
-                turned_sum += at(63 - square, labels[k]) - at(63 - square, root[square]);
+            for &(square, label) in &h.list[i].changes {
+                let (upright, turned) = (square.index(), square.flip().index());
+                sum += at(upright, label) - at(upright, root[upright]);
+                turned_sum += at(turned, label) - at(turned, root[upright]);
             }
             if flip_chance > 0.0 {
                 sum = mix(upright_prior + upright + sum, turned_prior + turned + turned_sum) - unchanged;
@@ -264,13 +252,13 @@ impl BayesianTracker {
                 top = evidence[i];
             }
         }
-        let mut total = none * js::exp(-top);
+        let mut total = none * (-top).exp();
         for i in 0..n {
-            next[i] *= js::exp(evidence[i] - top);
+            next[i] *= (evidence[i] - top).exp();
             total += next[i];
         }
-        self.frame_log_likelihood += top + js::ln(total);
-        none = none * js::exp(-top) / total;
+        self.frame_log_likelihood += top + total.ln();
+        none = none * (-top).exp() / total;
         for value in &mut next {
             *value /= total;
         }
@@ -294,23 +282,23 @@ impl BayesianTracker {
         }
         let best = largest(&replied);
         if replied[best] > threshold {
-            let played = h.firsts[self.pick(best, &shares)].clone();
-            self.played = Some(played.clone());
+            let played = h.firsts[self.pick(best, &shares)];
+            self.played = Some(played);
             self.shown = None;
             return Some(TrackerMove::Played(played));
         }
         let shown_group = largest(&group_shares);
         if group_shares[shown_group] > threshold {
             let first = self.pick(shown_group, &shares);
-            let shown = h.firsts[first].clone();
+            let shown = h.firsts[first];
             if h.ends[first] {
                 // Nothing can reply to it, and the pieces moved as the board is cleared afterwards would replace it
-                self.played = Some(shown.clone());
+                self.played = Some(shown);
                 self.shown = None;
                 return Some(TrackerMove::Played(shown));
             }
-            if self.shown.as_ref() != Some(&shown) {
-                self.shown = Some(shown.clone());
+            if self.shown != Some(shown) {
+                self.shown = Some(shown);
                 return Some(TrackerMove::Greedy(Some(shown)));
             }
         } else if self.shown.is_some() {
@@ -334,53 +322,32 @@ impl BayesianTracker {
 
     /// The hypotheses from a new position. After a move this tracker played, its pairs carry their share over as the
     /// reply alone, and the move itself as no move; otherwise the game starts from no move.
-    fn start(&mut self, game: &TrackerGame) {
+    fn start(&mut self, lines: &[Line], position: &Position) {
         let played = self.played.take();
         let old = Arc::clone(&self.hypotheses);
         let old_belief = std::mem::take(&mut self.belief);
-        self.moves_pairs = Some(Arc::clone(game.moves_pairs));
         self.shown = None;
 
         let mut list: Vec<Hypothesis> = Vec::new();
-        let mut firsts: Vec<String> = Vec::new();
-        // The hypothesis of each first move alone, by its UCI
-        let mut singles: HashMap<String, usize> = HashMap::new();
-        let mut ucis: Vec<String> = Vec::new();
-        for pair in game.moves_pairs.iter() {
-            let uci = &pair.move1.uci;
-            let m1 = &pair.move1.squares;
-            if !singles.contains_key(uci) {
-                singles.insert(uci.clone(), list.len());
-                list.push(Hypothesis {
-                    first: firsts.len(),
-                    second: None,
-                    parent: usize::MAX,
-                    squares: m1.from.iter().chain(m1.to.iter()).copied().collect(),
-                    labels: m1.from.iter().map(|_| EMPTY).chain(m1.targets.iter().copied()).collect(),
-                });
-                firsts.push(pair.san1.clone());
-                ucis.push(uci.clone());
-            }
-            if let (Some(move2), Some(moves)) = (&pair.move2, &pair.moves) {
-                let parent = singles[uci];
-                list.push(Hypothesis {
-                    first: list[parent].first,
-                    second: Some(move2.uci.clone()),
-                    parent,
-                    squares: moves.from.iter().chain(moves.to.iter()).copied().collect(),
-                    labels: moves.from.iter().map(|_| EMPTY).chain(moves.targets.iter().copied()).collect(),
-                });
+        // The hypothesis of each first move alone
+        let mut singles: HashMap<Move, usize> = HashMap::new();
+        for (first, line) in lines.iter().enumerate() {
+            let parent = list.len();
+            singles.insert(line.mv, parent);
+            list.push(Hypothesis { first, second: None, parent: usize::MAX, changes: line.changes.clone() });
+            for (reply, changes) in &line.replies {
+                list.push(Hypothesis { first, second: Some(*reply), parent, changes: changes.clone() });
             }
         }
-        // Promotions to each piece are generated queen first, so the queen comes first in its group. A group is the
-        // UCI without the piece promoted to.
-        let mut group_of: HashMap<&str, usize> = HashMap::new();
-        let groups: Vec<usize> = ucis
+        let firsts: Vec<Move> = lines.iter().map(|line| line.mv).collect();
+        // Promotions are listed queen first, so the queen comes first in its group: the same move, but for the piece
+        // promoted to
+        let mut group_of: HashMap<(Square, Square), usize> = HashMap::new();
+        let groups: Vec<usize> = firsts
             .iter()
-            .map(|uci| {
-                let key = &uci[..4];
+            .map(|mv| {
                 let size = group_of.len();
-                *group_of.entry(key).or_insert(size)
+                *group_of.entry((mv.from, mv.to)).or_insert(size)
             })
             .collect();
         let group_count = group_of.len();
@@ -390,9 +357,8 @@ impl BayesianTracker {
                 replies[hypothesis.parent] += 1;
             }
         }
-        // Every first move has a hypothesis of its own, from the loop above
-        let ends: Vec<bool> = ucis.iter().map(|uci| replies[singles[uci]] == 0).collect();
-        let root = labels_of(&game.position.board.squares).to_vec();
+        let ends: Vec<bool> = lines.iter().map(|line| line.replies.is_empty()).collect();
+        let root = labels_of(&position.board).to_vec();
         let mut belief = vec![0.0f64; list.len()];
         self.none = 1.0;
         if let Some(played) = played {
@@ -401,16 +367,16 @@ impl BayesianTracker {
                 if old.firsts[h.first] != played {
                     continue;
                 }
-                match &h.second {
+                match h.second {
                     None => none += old_belief[i],
                     Some(second) => {
-                        if let Some(&single) = singles.get(second) {
+                        if let Some(&single) = singles.get(&second) {
                             belief[single] += old_belief[i];
                         }
                     }
                 }
             }
-            let total = none + belief.iter().fold(0.0, |a, b| a + b);
+            let total = none + belief.iter().sum::<f64>();
             if total > 0.0 {
                 self.none = none / total;
                 for b in &mut belief {

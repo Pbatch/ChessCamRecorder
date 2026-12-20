@@ -1,21 +1,19 @@
-//! Learned streaming play-mode move tracker (`SymmetricSquareScorer` + dt, 5,357 params).
+//! Play mode's move tracker: a small learned network (`SymmetricSquareScorer` with the frame interval, 5,357
+//! parameters).
 //!
-//! Runs a shared
-//! per-(square, class) GRU continuously across frames and scores all legal moves with a piece-identity-invariant
-//! readout and leave-one-out competitor comparison.
-//!
-//! The TypeScript kept its state in `Float32Arrays` but computed in doubles, so this keeps f32 storage and computes in
-//! f64, rounding on each store, to give the same probabilities to the bit.
-#![expect(clippy::cast_possible_truncation, reason = "each store rounds to f32, as the TypeScript's Float32Arrays did")]
+//! A GRU cell per square and label runs across the frames. Each frame, every legal move is scored from the cells of
+//! the squares it changes, against the rest of the board and the other moves, and the move is played once its
+//! probability passes `tau`.
+#![expect(clippy::cast_possible_truncation, reason = "activations are stored as f32 and summed in f64")]
 #![expect(clippy::cast_precision_loss, reason = "counts of squares and moves are small")]
 
-use crate::beam::{TrackedGame, TrackedMove};
-use crate::board::Color;
-use crate::game_board::{GameBoard, make_board};
-use crate::js;
-use crate::labels::{EMPTY, FRAME_LEN, NUM_LABELS, labels_of};
-use crate::position::PositionError;
-use crate::san::make_san;
+use std::fmt;
+
+use crate::board::{Color, Role};
+use crate::game_board::GameBoard;
+use crate::labels::{EMPTY, NUM_LABELS, labels_of};
+use crate::position::{Move, Position};
+use crate::tracker::{MoveTracker, TrackedMove};
 
 const NUM_SQUARES: usize = 64;
 const EPS: f64 = 1e-6;
@@ -26,7 +24,10 @@ const D_OTHER: usize = 4;
 const D_CHG: usize = 24;
 const D_CAND: usize = 32;
 const D_HEAD: usize = 16;
-const INV_SQRT2: f64 = 1.0 / std::f64::consts::SQRT_2;
+/// A change's input: the cells of its label and the root label, then 6 numbers
+const CHG_IN: usize = 2 * D_CELL + 6;
+/// A candidate's input: its changes' mean and min, the other squares' mean and max, and 4 numbers
+const CAND_IN: usize = 2 * D_CHG + D_SQ + D_OTHER + 4;
 
 /// The weights' tensors, in this order, as exported from the checkpoint
 pub const TENSOR_NAMES: [&str; 26] = [
@@ -58,7 +59,7 @@ pub const TENSOR_NAMES: [&str; 26] = [
     "head.3.bias",
 ];
 
-/// The tracker's network
+/// The tracker's network, as exported
 #[derive(Clone, Debug)]
 pub struct PlayWeights {
     /// Whether the cells take the time since the last frame as an input
@@ -88,6 +89,16 @@ impl PlayWeights {
     }
 }
 
+/// Weights that don't fit the network: a tensor is missing or the wrong size
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeightsError(pub String);
+
+impl fmt::Display for WeightsError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "The play weights don't fit the network: {}", self.0)
+    }
+}
+
 /// Play mode's operating point: how sure it must be of a move
 pub const DEFAULT_TAU: f64 = 0.95;
 /// and for how many more frames
@@ -104,547 +115,467 @@ pub struct PlayOptions {
     pub hold: u32,
 }
 
+/// Takes the tensors in order, checking each one's size
+struct Tensors<'a> {
+    tensors: std::slice::Iter<'a, Vec<f32>>,
+    names: std::slice::Iter<'static, &'static str>,
+}
+
+impl Tensors<'_> {
+    fn take(&mut self, size: usize) -> Result<Vec<f32>, WeightsError> {
+        let name = self.names.next().copied().unwrap_or("?");
+        match self.tensors.next() {
+            Some(tensor) if tensor.len() == size => Ok(tensor.clone()),
+            Some(tensor) => Err(WeightsError(format!("{name} has {} values, not {size}", tensor.len()))),
+            None => Err(WeightsError(format!("{name} is missing"))),
+        }
+    }
+}
+
+/// A fully connected layer
+struct Linear {
+    weight: Vec<f32>,
+    bias: Vec<f32>,
+    in_dim: usize,
+}
+
+impl Linear {
+    fn new(tensors: &mut Tensors, in_dim: usize, out_dim: usize) -> Result<Self, WeightsError> {
+        Ok(Self { weight: tensors.take(out_dim * in_dim)?, bias: tensors.take(out_dim)?, in_dim })
+    }
+
+    /// The output `o` for an input
+    fn output(&self, o: usize, input: &[f32]) -> f64 {
+        let row = &self.weight[o * self.in_dim..(o + 1) * self.in_dim];
+        f64::from(self.bias[o]) + row.iter().zip(input).map(|(&w, &x)| f64::from(w) * f64::from(x)).sum::<f64>()
+    }
+
+    fn apply(&self, input: &[f32], out: &mut [f32]) {
+        for (o, value) in out.iter_mut().enumerate() {
+            *value = self.output(o, input) as f32;
+        }
+    }
+}
+
+/// A linear layer, then `LayerNorm`, then GELU
+struct Block {
+    linear: Linear,
+    norm_weight: Vec<f32>,
+    norm_bias: Vec<f32>,
+}
+
+impl Block {
+    fn new(tensors: &mut Tensors, in_dim: usize, out_dim: usize) -> Result<Self, WeightsError> {
+        Ok(Self {
+            linear: Linear::new(tensors, in_dim, out_dim)?,
+            norm_weight: tensors.take(out_dim)?,
+            norm_bias: tensors.take(out_dim)?,
+        })
+    }
+
+    fn apply(&self, input: &[f32], out: &mut [f32]) {
+        self.linear.apply(input, out);
+        let n = out.len() as f64;
+        let mean = out.iter().map(|&x| f64::from(x)).sum::<f64>() / n;
+        let variance = out.iter().map(|&x| (f64::from(x) - mean).powi(2)).sum::<f64>() / n;
+        let inv_std = 1.0 / (variance + LN_EPS).sqrt();
+        for (o, value) in out.iter_mut().enumerate() {
+            let normed =
+                (f64::from(*value) - mean) * inv_std * f64::from(self.norm_weight[o]) + f64::from(self.norm_bias[o]);
+            *value = gelu(normed) as f32;
+        }
+    }
+}
+
+/// A GRU cell, as `PyTorch` has it
+struct Gru {
+    input: Linear,
+    hidden: Linear,
+}
+
+impl Gru {
+    /// Moves the state `h` on by an input
+    fn step(&self, x: &[f32], h: &mut [f32]) {
+        let mut gi = [0.0f32; 3 * D_CELL];
+        let mut gh = [0.0f32; 3 * D_CELL];
+        self.input.apply(x, &mut gi);
+        self.hidden.apply(h, &mut gh);
+        for d in 0..D_CELL {
+            let reset = sigmoid(f64::from(gi[d]) + f64::from(gh[d]));
+            let update = sigmoid(f64::from(gi[D_CELL + d]) + f64::from(gh[D_CELL + d]));
+            let new = (f64::from(gi[2 * D_CELL + d]) + reset * f64::from(gh[2 * D_CELL + d])).tanh();
+            h[d] = ((1.0 - update) * new + update * f64::from(h[d])) as f32;
+        }
+    }
+}
+
+/// The network's layers
+struct Network {
+    use_dt: bool,
+    /// A cell's input from its square and label's probability (and the frame interval), into the GRU
+    cell_in: Linear,
+    cell: Gru,
+    /// A square's state, from its root label's cell and probabilities
+    square: Block,
+    /// What a square contributes to the other squares' max
+    other: Linear,
+    /// One square a move changes
+    change: Block,
+    /// A move, from its changes and the rest of the board
+    candidate: Block,
+    /// A move's logit, against the other moves
+    head: Block,
+    head_out: Linear,
+}
+
+impl Network {
+    fn new(weights: &PlayWeights) -> Result<Self, WeightsError> {
+        let tensors = &mut Tensors { tensors: weights.tensors.iter(), names: TENSOR_NAMES.iter() };
+        let cell_inputs = if weights.use_dt { 3 } else { 2 };
+        let cell_in = Linear::new(tensors, cell_inputs, D_CELL)?;
+        let (input_weight, hidden_weight) = (tensors.take(3 * D_CELL * D_CELL)?, tensors.take(3 * D_CELL * D_CELL)?);
+        let (input_bias, hidden_bias) = (tensors.take(3 * D_CELL)?, tensors.take(3 * D_CELL)?);
+        let cell = Gru {
+            input: Linear { weight: input_weight, bias: input_bias, in_dim: D_CELL },
+            hidden: Linear { weight: hidden_weight, bias: hidden_bias, in_dim: D_CELL },
+        };
+        let network = Self {
+            use_dt: weights.use_dt,
+            cell_in,
+            cell,
+            square: Block::new(tensors, D_CELL + 3, D_SQ)?,
+            other: Linear::new(tensors, D_SQ, D_OTHER)?,
+            change: Block::new(tensors, CHG_IN, D_CHG)?,
+            candidate: Block::new(tensors, CAND_IN, D_CAND)?,
+            head: Block::new(tensors, 3 * D_CAND, D_HEAD)?,
+            head_out: Linear::new(tensors, D_HEAD, 1)?,
+        };
+        if tensors.tensors.next().is_some() {
+            return Err(WeightsError("there are more tensors than the network has".to_string()));
+        }
+        Ok(network)
+    }
+}
+
+/// What a candidate is: the board as it stands, the last move taken back, or a legal move
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Stay = 0,
+    Behind = 1,
+    Move = 2,
+}
+
 struct Candidate {
-    san: Option<String>,
-    kind: u8,
-    is_special: f64,
-    sq: Vec<usize>,
-    lbl: Vec<u8>,
+    kind: Kind,
+    /// The move, for a legal move
+    mv: Option<Move>,
+    /// A capture, castling or a promotion
+    special: bool,
+    /// The squares it changes, and the label each ends with
+    squares: Vec<usize>,
+    labels: Vec<u8>,
+}
+
+impl Candidate {
+    /// The board going from `root` to `labels`
+    fn new(kind: Kind, mv: Option<Move>, special: bool, root: &[u8; 64], labels: &[u8; 64]) -> Self {
+        let squares: Vec<usize> = (0..NUM_SQUARES).filter(|&s| labels[s] != root[s]).collect();
+        let labels = squares.iter().map(|&s| labels[s]).collect();
+        Self { kind, mv, special, squares, labels }
+    }
+}
+
+/// Whether a move captures, castles or promotes
+fn is_special(position: &Position, mv: Move) -> bool {
+    let role = position.board.get(mv.from).map(|piece| piece.role);
+    let castles = role == Some(Role::King) && mv.from.file().abs_diff(mv.to.file()) == 2;
+    let en_passant = role == Some(Role::Pawn) && Some(mv.to) == position.ep_square;
+    position.board.get(mv.to).is_some() || en_passant || castles || mv.promotion.is_some()
 }
 
 // Abramowitz & Stegun 7.1.26 erf approximation (max error ~1.5e-7)
 fn erf(x: f64) -> f64 {
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let ax = x.abs();
-    let t = 1.0 / (1.0 + 0.327_591_1 * ax);
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
     let y = 1.0
         - ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736) * t + 0.254_829_592)
             * t
-            * js::exp(-ax * ax);
-    sign * y
+            * (-x * x).exp();
+    y.copysign(x)
 }
 
 fn gelu(x: f64) -> f64 {
-    0.5 * x * (1.0 + erf(x * INV_SQRT2))
+    0.5 * x * (1.0 + erf(x * std::f64::consts::FRAC_1_SQRT_2))
 }
 
 fn sigmoid(x: f64) -> f64 {
-    1.0 / (1.0 + js::exp(-x))
+    1.0 / (1.0 + (-x).exp())
 }
 
-/// A linear layer, then `LayerNorm` and GELU, from `inp` into `out[offset..offset + out_dim]`
-#[expect(clippy::too_many_arguments, reason = "the layer's tensors and sizes, as the TypeScript passed them")]
-fn linear_layer_norm_gelu(
-    inp: &[f32],
-    in_dim: usize,
-    w: &[f32],
-    b: &[f32],
-    ln_w: &[f32],
-    ln_b: &[f32],
-    out: &mut [f32],
-    offset: usize,
-    out_dim: usize,
-) {
-    let mut mean = 0.0f64;
-    for o in 0..out_dim {
-        let mut sum = f64::from(b[o]);
-        let row = o * in_dim;
-        for i in 0..in_dim {
-            sum += f64::from(w[row + i]) * f64::from(inp[i]);
-        }
-        out[offset + o] = sum as f32;
-        mean += sum;
-    }
-    mean /= out_dim as f64;
-    let mut variance = 0.0f64;
-    for o in 0..out_dim {
-        let d = f64::from(out[offset + o]) - mean;
-        variance += d * d;
-    }
-    let inv_std = 1.0 / (variance / out_dim as f64 + LN_EPS).sqrt();
-    for o in 0..out_dim {
-        let normed = (f64::from(out[offset + o]) - mean) * inv_std * f64::from(ln_w[o]) + f64::from(ln_b[o]);
-        out[offset + o] = gelu(normed) as f32;
-    }
-}
-
-#[inline]
 fn log_eps(p: f64) -> f64 {
-    js::ln(js::max(p, EPS))
+    p.max(EPS).ln()
 }
 
 /// Plays the user's move once it is certain, for play mode
 pub struct PlayTracker {
-    weights: PlayWeights,
+    network: Network,
     color: Option<Color>,
     tau: f64,
     hold: u32,
 
-    h_cell: Vec<f32>,
-    last_time_ms: Option<f64>,
+    /// Each square and label's GRU state
+    cells: Vec<f32>,
+    last_time: Option<f64>,
 
-    known_moves: Option<String>,
-    start_fen: String,
-    turn: Color,
+    /// The game it follows
+    game: GameBoard,
+    /// The label on each square in the game's position
     root: [u8; 64],
     candidates: Vec<Candidate>,
-    has_behind: bool,
+    /// Whether it has played its move in this position
     done: bool,
+    /// The move it has been sure of, and for how many frames in a row
     streak: u32,
-    streak_san: Option<String>,
+    streak_move: Option<Move>,
 }
 
 impl PlayTracker {
-    /// A tracker that starts from the game of its first frame
-    #[must_use]
-    pub fn new(weights: PlayWeights, options: PlayOptions) -> Self {
-        Self {
-            weights,
-            color: options.color,
-            tau: options.tau,
-            hold: options.hold,
-            h_cell: vec![0.0; NUM_SQUARES * NUM_LABELS * D_CELL],
-            last_time_ms: None,
-            known_moves: None,
-            start_fen: String::new(),
-            turn: Color::White,
-            root: [EMPTY; 64],
-            candidates: Vec::new(),
-            has_behind: false,
-            done: false,
-            streak: 0,
-            streak_san: None,
-        }
-    }
-
-    fn t(&self, index: usize) -> &[f32] {
-        &self.weights.tensors[index]
-    }
-
-    /// The side the user plays, or None for whichever side is to move
-    pub const fn set_color(&mut self, color: Option<Color>) {
-        self.color = color;
-    }
-
-    /// Forgets every frame, and starts again from the game of the next
-    pub fn reset(&mut self) {
-        self.h_cell.fill(0.0);
-        self.last_time_ms = None;
-        self.known_moves = None;
-        self.done = false;
-        self.streak = 0;
-        self.streak_san = None;
-    }
-
-    /// `update` is a 64x13 frame in square order, `now` its time in ms, and `game` the game as it is now. Returns the
-    /// game with the user's move, once the tracker is sure of it.
+    /// A tracker that reads nothing until it is given a game with `restart`
     ///
     /// # Errors
     ///
-    /// If the game's start FEN can't be read or isn't a legal position
-    pub fn update(
-        &mut self,
-        update: &[f64],
-        now: f64,
-        game: TrackedGame,
-    ) -> Result<Option<TrackedMove>, PositionError> {
-        if self.known_moves.is_none() || game.start != self.start_fen || self.known_moves.as_deref() != Some(game.moves)
-        {
-            self.restart(&game)?;
+    /// If the weights don't fit the network
+    pub fn new(weights: &PlayWeights, options: PlayOptions) -> Result<Self, WeightsError> {
+        Ok(Self {
+            network: Network::new(weights)?,
+            color: options.color,
+            tau: options.tau,
+            hold: options.hold,
+            cells: vec![0.0; NUM_SQUARES * NUM_LABELS * D_CELL],
+            last_time: None,
+            game: GameBoard::default(),
+            root: [EMPTY; 64],
+            candidates: Vec::new(),
+            done: true,
+            streak: 0,
+            streak_move: None,
+        })
+    }
+
+    /// Forgets every frame, and looks for a move in the game afresh
+    pub fn reset(&mut self) {
+        self.cells.fill(0.0);
+        self.last_time = None;
+        let game = self.game.clone();
+        self.restart(&game);
+    }
+
+    const fn end_streak(&mut self) {
+        self.streak = 0;
+        self.streak_move = None;
+    }
+
+    fn step_cells(&mut self, frame: &[f64], dt: f64) {
+        let network = &self.network;
+        let mut x = [0.0f32; D_CELL];
+        for (i, cell) in self.cells.as_chunks_mut::<D_CELL>().0.iter_mut().enumerate() {
+            let p = frame[i];
+            let input = [p as f32, log_eps(p) as f32, dt as f32];
+            let input = if network.use_dt { &input[..] } else { &input[..2] };
+            for (d, value) in x.iter_mut().enumerate() {
+                *value = gelu(network.cell_in.output(d, input)) as f32;
+            }
+            network.cell.step(&x, cell);
+        }
+    }
+
+    /// Each candidate's probability
+    fn score_candidates(&self, frame: &[f64]) -> Vec<f32> {
+        let network = &self.network;
+        let root = &self.root;
+        let p = |square: usize, label: usize| frame[square * NUM_LABELS + label];
+        let cell = |square: usize, label: usize| {
+            let at = (square * NUM_LABELS + label) * D_CELL;
+            &self.cells[at..at + D_CELL]
+        };
+
+        // Each square's state, and what it shows the other squares
+        let mut square_state = vec![[0.0f32; D_SQ]; NUM_SQUARES];
+        let mut square_sum = [0.0f64; D_SQ];
+        let mut other = vec![[0.0f32; D_OTHER]; NUM_SQUARES];
+        for square in 0..NUM_SQUARES {
+            let entropy = -(0..NUM_LABELS).map(|label| p(square, label) * log_eps(p(square, label))).sum::<f64>();
+            let root_label = root[square] as usize;
+            let p_root = p(square, root_label);
+            let mut input = [0.0f32; D_CELL + 3];
+            input[..D_CELL].copy_from_slice(cell(square, root_label));
+            input[D_CELL..].copy_from_slice(&[p_root as f32, log_eps(p_root) as f32, entropy as f32]);
+            network.square.apply(&input, &mut square_state[square]);
+            for (sum, &x) in square_sum.iter_mut().zip(&square_state[square]) {
+                *sum += f64::from(x);
+            }
+            network.other.apply(&square_state[square], &mut other[square]);
         }
 
-        match self.last_time_ms {
-            None => {
-                // Warm up per-(square, class) GRU from zero to the initial board's resting state
-                for _ in 0..16 {
-                    self.step_cells(update, 0.25);
+        // Each candidate, from the squares it changes and the rest of the board
+        let mut hidden = vec![[0.0f32; D_CAND]; self.candidates.len()];
+        for (candidate, out) in self.candidates.iter().zip(&mut hidden) {
+            let m = candidate.squares.len();
+            let mut change_mean = [0.0f64; D_CHG];
+            let mut change_min = [if m > 0 { f32::MAX } else { 0.0 }; D_CHG];
+            let mut changed_sum = [0.0f64; D_SQ];
+            for (&square, &label) in candidate.squares.iter().zip(&candidate.labels) {
+                let (label, root_label) = (label as usize, root[square] as usize);
+                let (p_after, p_root) = (p(square, label), p(square, root_label));
+                let (lp_after, lp_root) = (log_eps(p_after), log_eps(p_root));
+                let mut input = [0.0f32; CHG_IN];
+                input[..D_CELL].copy_from_slice(cell(square, label));
+                input[D_CELL..2 * D_CELL].copy_from_slice(cell(square, root_label));
+                input[2 * D_CELL..].copy_from_slice(&[
+                    p_after as f32,
+                    lp_after as f32,
+                    p_root as f32,
+                    lp_root as f32,
+                    (lp_after - lp_root) as f32,
+                    if label == usize::from(EMPTY) { 1.0 } else { 0.0 },
+                ]);
+                let mut change = [0.0f32; D_CHG];
+                network.change.apply(&input, &mut change);
+                for d in 0..D_CHG {
+                    change_mean[d] += f64::from(change[d]) / m as f64;
+                    change_min[d] = change_min[d].min(change[d]);
                 }
-                self.last_time_ms = Some(now);
+                for (sum, &x) in changed_sum.iter_mut().zip(&square_state[square]) {
+                    *sum += f64::from(x);
+                }
             }
-            Some(last) => {
-                let dt = js::min(js::max((now - last) / 1000.0, 0.0), 2.0);
-                self.last_time_ms = Some(now);
-                self.step_cells(update, dt);
-            }
+            let rest = ((NUM_SQUARES - m) as f64).max(1.0);
+            let mut input = Vec::with_capacity(CAND_IN);
+            input.extend(change_mean.iter().map(|&x| x as f32));
+            input.extend(change_min);
+            input.extend(square_sum.iter().zip(&changed_sum).map(|(&all, &changed)| ((all - changed) / rest) as f32));
+            input.extend((0..D_OTHER).map(|o| {
+                (0..NUM_SQUARES)
+                    .filter(|square| !candidate.squares.contains(square))
+                    .map(|square| other[square][o])
+                    .fold(-1e9f32, f32::max)
+            }));
+            input.extend(
+                [Kind::Stay, Kind::Behind, Kind::Move].map(|kind| if candidate.kind == kind { 1.0 } else { 0.0 }),
+            );
+            input.push(if candidate.special { 1.0 } else { 0.0 });
+            network.candidate.apply(&input, out);
         }
 
-        let waiting = self.done || self.color.is_some_and(|color| self.turn != color);
-        let c_count = self.candidates.len();
-        if waiting || c_count <= 1 {
-            self.streak = 0;
-            self.streak_san = None;
-            return Ok(None);
-        }
+        self.probabilities(&hidden)
+    }
 
-        let probs = self.score_candidates(update);
-        let move_start = if self.has_behind { 2 } else { 1 };
-        if move_start >= c_count {
-            return Ok(None);
+    /// Each candidate's probability, from its hidden state against the best of the others' and their mean
+    fn probabilities(&self, hidden: &[[f32; D_CAND]]) -> Vec<f32> {
+        let network = &self.network;
+        let count = hidden.len();
+        let mut mean = [0.0f32; D_CAND];
+        let mut best = [(-1e9f32, usize::MAX); D_CAND];
+        let mut second = [-1e9f32; D_CAND];
+        for (c, h) in hidden.iter().enumerate() {
+            for d in 0..D_CAND {
+                mean[d] += h[d] / count as f32;
+                if h[d] > best[d].0 {
+                    second[d] = best[d].0;
+                    best[d] = (h[d], c);
+                } else if h[d] > second[d] {
+                    second[d] = h[d];
+                }
+            }
         }
-        let mut best = move_start;
-        for i in move_start + 1..c_count {
+        let logits: Vec<f64> = hidden
+            .iter()
+            .enumerate()
+            .map(|(c, h)| {
+                let mut input = [0.0f32; 3 * D_CAND];
+                for d in 0..D_CAND {
+                    input[d] = h[d];
+                    input[D_CAND + d] = if best[d].1 == c { second[d] } else { best[d].0 };
+                    input[2 * D_CAND + d] = mean[d];
+                }
+                let mut head = [0.0f32; D_HEAD];
+                network.head.apply(&input, &mut head);
+                network.head_out.output(0, &head)
+            })
+            .collect();
+
+        let top = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = logits.iter().map(|&logit| (logit - top).exp()).collect();
+        let total: f64 = exps.iter().sum();
+        exps.iter().map(|&e| (e / total) as f32).collect()
+    }
+}
+
+impl MoveTracker for PlayTracker {
+    fn restart(&mut self, game: &GameBoard) {
+        self.game = game.clone();
+        let position = game.position();
+        self.root = labels_of(&position.board);
+        let mut candidates = vec![Candidate::new(Kind::Stay, None, false, &self.root, &self.root)];
+        if !game.history.is_empty() {
+            let mut before = game.clone();
+            before.undo();
+            let labels = labels_of(&before.position().board);
+            candidates.push(Candidate::new(Kind::Behind, None, false, &self.root, &labels));
+        }
+        for mv in position.legal_moves() {
+            let mut next = position.clone();
+            next.play(mv);
+            let labels = labels_of(&next.board);
+            candidates.push(Candidate::new(Kind::Move, Some(mv), is_special(position, mv), &self.root, &labels));
+        }
+        self.candidates = candidates;
+        self.done = false;
+        self.end_streak();
+    }
+
+    fn update(&mut self, frame: &[f64], now: f64) -> Option<TrackedMove> {
+        if let Some(last) = self.last_time {
+            self.step_cells(frame, ((now - last) / 1000.0).clamp(0.0, 2.0));
+        } else {
+            // Warms the cells up from zero to the board's resting state
+            for _ in 0..16 {
+                self.step_cells(frame, 0.25);
+            }
+        }
+        self.last_time = Some(now);
+
+        let waiting = self.done || self.color.is_some_and(|color| self.game.position().turn != color);
+        let Some(first_move) = self.candidates.iter().position(|c| c.kind == Kind::Move).filter(|_| !waiting) else {
+            self.end_streak();
+            return None;
+        };
+        let probs = self.score_candidates(frame);
+        let mut best = first_move;
+        for i in first_move + 1..probs.len() {
             if probs[i] > probs[best] {
                 best = i;
             }
         }
-        if f64::from(probs[best]) < self.tau {
-            self.streak = 0;
-            self.streak_san = None;
-            return Ok(None);
-        }
-        let Some(san) = self.candidates[best].san.clone() else { return Ok(None) };
-        self.streak = if self.streak_san.as_ref() == Some(&san) { self.streak + 1 } else { 1 };
-        self.streak_san = Some(san.clone());
+        let mv = self.candidates[best].mv.filter(|_| f64::from(probs[best]) >= self.tau);
+        let Some(mv) = mv else {
+            self.end_streak();
+            return None;
+        };
+        self.streak = if self.streak_move == Some(mv) { self.streak + 1 } else { 1 };
+        self.streak_move = Some(mv);
         if self.streak <= self.hold {
-            return Ok(None);
+            return None;
         }
-        self.streak = 0;
-        self.streak_san = None;
+        self.end_streak();
         self.done = true;
 
-        let mut board = make_board(self.known_moves.as_deref().unwrap_or(""), &self.start_fen)?;
-        let mut times: Vec<Option<f64>> = vec![None; board.history.len()];
-        board.play_san(&san);
+        let mut times: Vec<Option<f64>> = vec![None; self.game.history.len()];
         times.push(Some(now));
-        self.known_moves = Some(board.moves());
-        Ok(Some(TrackedMove { board, times }))
+        self.game.play(mv);
+        Some(TrackedMove { board: self.game.clone(), times })
     }
 
-    #[expect(clippy::similar_names, reason = "gi and gh, the GRU's input and hidden gates, as PyTorch names them")]
-    fn step_cells(&mut self, update: &[f64], dt: f64) {
-        let in_dim = if self.weights.use_dt { 3 } else { 2 };
-        let use_dt = self.weights.use_dt;
-        let mut x_cell = [0.0f32; D_CELL];
-        let mut gi = [0.0f32; 3 * D_CELL];
-        let mut gh = [0.0f32; 3 * D_CELL];
-        let tensors = &self.weights.tensors;
-        let (cell_in_w, cell_in_b) = (&tensors[0], &tensors[1]);
-        let (gru_wih, gru_whh, gru_bih, gru_bhh) = (&tensors[2], &tensors[3], &tensors[4], &tensors[5]);
-        let h_cell = &mut self.h_cell;
-
-        for sq in 0..NUM_SQUARES {
-            for lbl in 0..NUM_LABELS {
-                let p = update[sq * NUM_LABELS + lbl];
-                let lp = log_eps(p);
-                for d in 0..D_CELL {
-                    let w_off = d * in_dim;
-                    let mut v = f64::from(cell_in_b[d])
-                        + f64::from(cell_in_w[w_off]) * p
-                        + f64::from(cell_in_w[w_off + 1]) * lp;
-                    if use_dt {
-                        v += f64::from(cell_in_w[w_off + 2]) * dt;
-                    }
-                    x_cell[d] = gelu(v) as f32;
-                }
-
-                let h_off = (sq * NUM_LABELS + lbl) * D_CELL;
-                for g in 0..3 * D_CELL {
-                    let mut si = f64::from(gru_bih[g]);
-                    let mut sh = f64::from(gru_bhh[g]);
-                    let r_off = g * D_CELL;
-                    for k in 0..D_CELL {
-                        si += f64::from(gru_wih[r_off + k]) * f64::from(x_cell[k]);
-                        sh += f64::from(gru_whh[r_off + k]) * f64::from(h_cell[h_off + k]);
-                    }
-                    gi[g] = si as f32;
-                    gh[g] = sh as f32;
-                }
-
-                for d in 0..D_CELL {
-                    let r = sigmoid(f64::from(gi[d]) + f64::from(gh[d]));
-                    let z = sigmoid(f64::from(gi[D_CELL + d]) + f64::from(gh[D_CELL + d]));
-                    let n = js::tanh(f64::from(gi[2 * D_CELL + d]) + r * f64::from(gh[2 * D_CELL + d]));
-                    h_cell[h_off + d] = ((1.0 - z) * n + z * f64::from(h_cell[h_off + d])) as f32;
-                }
-            }
-        }
+    fn set_color(&mut self, color: Option<Color>) {
+        self.color = color;
     }
-
-    #[expect(clippy::too_many_lines, reason = "keeps the TypeScript's forward pass line for line")]
-    #[expect(clippy::similar_names, reason = "p_ and lp_ are a probability and its log")]
-    fn score_candidates(&self, update: &[f64]) -> Vec<f32> {
-        let h_cell = &self.h_cell;
-        let root = &self.root;
-        let row = |sq: usize, lbl: usize| update[sq * NUM_LABELS + lbl];
-        let mut sq_state = vec![0.0f32; NUM_SQUARES * D_SQ];
-        let mut sq_sum_all = [0.0f32; D_SQ];
-        let mut other_feat = vec![0.0f32; NUM_SQUARES * D_OTHER];
-        let mut sq_in = [0.0f32; D_CELL + 3];
-
-        for sq in 0..NUM_SQUARES {
-            let mut ent = 0.0f64;
-            for lbl in 0..NUM_LABELS {
-                let p = row(sq, lbl);
-                ent -= p * log_eps(p);
-            }
-            let r_lbl = root[sq] as usize;
-            let p_root = row(sq, r_lbl);
-            let lp_root = log_eps(p_root);
-            let h_off = (sq * NUM_LABELS + r_lbl) * D_CELL;
-            sq_in[..D_CELL].copy_from_slice(&h_cell[h_off..h_off + D_CELL]);
-            sq_in[D_CELL] = p_root as f32;
-            sq_in[D_CELL + 1] = lp_root as f32;
-            sq_in[D_CELL + 2] = ent as f32;
-
-            let s_off = sq * D_SQ;
-            linear_layer_norm_gelu(
-                &sq_in,
-                D_CELL + 3,
-                self.t(6),
-                self.t(7),
-                self.t(8),
-                self.t(9),
-                &mut sq_state,
-                s_off,
-                D_SQ,
-            );
-            for d in 0..D_SQ {
-                sq_sum_all[d] = (f64::from(sq_sum_all[d]) + f64::from(sq_state[s_off + d])) as f32;
-            }
-            let o_off = sq * D_OTHER;
-            let (other_w, other_b) = (self.t(10), self.t(11));
-            for o in 0..D_OTHER {
-                let mut sum = f64::from(other_b[o]);
-                let w_off = o * D_SQ;
-                for d in 0..D_SQ {
-                    sum += f64::from(other_w[w_off + d]) * f64::from(sq_state[s_off + d]);
-                }
-                other_feat[o_off + o] = sum as f32;
-            }
-        }
-
-        let c_count = self.candidates.len();
-        let mut cand_h = vec![0.0f32; c_count * D_CAND];
-        let mut chg_in = [0.0f32; D_CELL * 2 + 6];
-        let mut chg_out = [0.0f32; D_CHG];
-        let mut chg_mean = [0.0f32; D_CHG];
-        let mut chg_min = [0.0f32; D_CHG];
-        let mut chg_sq_sum = [0.0f32; D_SQ];
-        let mut cand_in = [0.0f32; D_CHG * 2 + D_SQ + D_OTHER + 4];
-
-        for (c, cand) in self.candidates.iter().enumerate() {
-            let m = cand.sq.len();
-            chg_mean.fill(0.0);
-            chg_sq_sum.fill(0.0);
-            if m > 0 {
-                chg_min.fill(1e9);
-                for k in 0..m {
-                    let sq = cand.sq[k];
-                    let lbl = cand.lbl[k] as usize;
-                    let r_lbl = root[sq] as usize;
-                    let p_after = row(sq, lbl);
-                    let lp_after = log_eps(p_after);
-                    let p_root = row(sq, r_lbl);
-                    let lp_root = log_eps(p_root);
-                    let h_after_off = (sq * NUM_LABELS + lbl) * D_CELL;
-                    let h_root_off = (sq * NUM_LABELS + r_lbl) * D_CELL;
-                    chg_in[..D_CELL].copy_from_slice(&h_cell[h_after_off..h_after_off + D_CELL]);
-                    chg_in[D_CELL..2 * D_CELL].copy_from_slice(&h_cell[h_root_off..h_root_off + D_CELL]);
-                    chg_in[2 * D_CELL] = p_after as f32;
-                    chg_in[2 * D_CELL + 1] = lp_after as f32;
-                    chg_in[2 * D_CELL + 2] = p_root as f32;
-                    chg_in[2 * D_CELL + 3] = lp_root as f32;
-                    chg_in[2 * D_CELL + 4] = (lp_after - lp_root) as f32;
-                    chg_in[2 * D_CELL + 5] = if lbl == usize::from(EMPTY) { 1.0 } else { 0.0 };
-
-                    linear_layer_norm_gelu(
-                        &chg_in,
-                        D_CELL * 2 + 6,
-                        self.t(12),
-                        self.t(13),
-                        self.t(14),
-                        self.t(15),
-                        &mut chg_out,
-                        0,
-                        D_CHG,
-                    );
-                    for d in 0..D_CHG {
-                        chg_mean[d] = (f64::from(chg_mean[d]) + f64::from(chg_out[d])) as f32;
-                        if chg_out[d] < chg_min[d] {
-                            chg_min[d] = chg_out[d];
-                        }
-                    }
-                    let s_off = sq * D_SQ;
-                    for d in 0..D_SQ {
-                        chg_sq_sum[d] = (f64::from(chg_sq_sum[d]) + f64::from(sq_state[s_off + d])) as f32;
-                    }
-                }
-                let inv_m = 1.0 / m as f64;
-                for d in 0..D_CHG {
-                    chg_mean[d] = (f64::from(chg_mean[d]) * inv_m) as f32;
-                }
-            } else {
-                chg_min.fill(0.0);
-            }
-
-            let mut off = 0;
-            for d in 0..D_CHG {
-                cand_in[off] = chg_mean[d];
-                off += 1;
-            }
-            for d in 0..D_CHG {
-                cand_in[off] = chg_min[d];
-                off += 1;
-            }
-            let inv_other = 1.0 / js::max((NUM_SQUARES - m) as f64, 1.0);
-            for d in 0..D_SQ {
-                cand_in[off] = ((f64::from(sq_sum_all[d]) - f64::from(chg_sq_sum[d])) * inv_other) as f32;
-                off += 1;
-            }
-            for o in 0..D_OTHER {
-                let mut best = -1e9f64;
-                for sq in 0..NUM_SQUARES {
-                    if !cand.sq.contains(&sq) {
-                        let v = f64::from(other_feat[sq * D_OTHER + o]);
-                        if v > best {
-                            best = v;
-                        }
-                    }
-                }
-                cand_in[off] = best as f32;
-                off += 1;
-            }
-            cand_in[off] = if cand.kind == 0 { 1.0 } else { 0.0 };
-            cand_in[off + 1] = if cand.kind == 1 { 1.0 } else { 0.0 };
-            cand_in[off + 2] = if cand.kind == 2 { 1.0 } else { 0.0 };
-            cand_in[off + 3] = cand.is_special as f32;
-            off += 4;
-
-            linear_layer_norm_gelu(
-                &cand_in,
-                off,
-                self.t(16),
-                self.t(17),
-                self.t(18),
-                self.t(19),
-                &mut cand_h,
-                c * D_CAND,
-                D_CAND,
-            );
-        }
-
-        let mut c_mean = [0.0f32; D_CAND];
-        let mut top1_val = [-1e9f32; D_CAND];
-        let mut top2_val = [-1e9f32; D_CAND];
-        let mut top1_idx = [usize::MAX; D_CAND];
-        for c in 0..c_count {
-            let base = c * D_CAND;
-            for d in 0..D_CAND {
-                let v = cand_h[base + d];
-                c_mean[d] = (f64::from(c_mean[d]) + f64::from(v)) as f32;
-                if v > top1_val[d] {
-                    top2_val[d] = top1_val[d];
-                    top1_val[d] = v;
-                    top1_idx[d] = c;
-                } else if v > top2_val[d] {
-                    top2_val[d] = v;
-                }
-            }
-        }
-        let inv_c = 1.0 / c_count as f64;
-        for value in &mut c_mean {
-            *value = (f64::from(*value) * inv_c) as f32;
-        }
-
-        let (head3_w, head3_b) = (self.t(24), self.t(25));
-        let mut head_in = [0.0f32; D_CAND * 3];
-        let mut head_hidden = [0.0f32; D_HEAD];
-        let mut logits = vec![0.0f32; c_count];
-        let mut max_logit = f64::NEG_INFINITY;
-        for c in 0..c_count {
-            let base = c * D_CAND;
-            for d in 0..D_CAND {
-                head_in[d] = cand_h[base + d];
-                head_in[D_CAND + d] = if top1_idx[d] == c { top2_val[d] } else { top1_val[d] };
-                head_in[2 * D_CAND + d] = c_mean[d];
-            }
-            linear_layer_norm_gelu(
-                &head_in,
-                D_CAND * 3,
-                self.t(20),
-                self.t(21),
-                self.t(22),
-                self.t(23),
-                &mut head_hidden,
-                0,
-                D_HEAD,
-            );
-            let mut logit = f64::from(head3_b[0]);
-            for d in 0..D_HEAD {
-                logit += f64::from(head3_w[d]) * f64::from(head_hidden[d]);
-            }
-            logits[c] = logit as f32;
-            if logit > max_logit {
-                max_logit = logit;
-            }
-        }
-
-        let mut probs = vec![0.0f32; c_count];
-        let mut sum_exp = 0.0f64;
-        for c in 0..c_count {
-            let e = js::exp(f64::from(logits[c]) - max_logit);
-            probs[c] = e as f32;
-            sum_exp += e;
-        }
-        for p in &mut probs {
-            *p = (f64::from(*p) / sum_exp) as f32;
-        }
-        probs
-    }
-
-    fn restart(&mut self, game: &TrackedGame) -> Result<(), PositionError> {
-        let board = make_board(game.moves, game.start)?;
-        self.known_moves = Some(game.moves.to_string());
-        self.start_fen = game.start.to_string();
-        let position = board.position();
-        self.turn = position.turn;
-        self.root = labels_of(&position.board.squares);
-
-        let mut cands = vec![Candidate { san: None, kind: 0, is_special: 0.0, sq: Vec::new(), lbl: Vec::new() }];
-        self.has_behind = false;
-        if !board.history.is_empty() {
-            let mut before = GameBoard::new(&board.start)?;
-            for entry in &board.history[..board.history.len() - 1] {
-                before.play_san(&entry.san);
-            }
-            let was = labels_of(&before.position().board.squares);
-            let (mut sq, mut lbl) = (Vec::new(), Vec::new());
-            for s in 0..NUM_SQUARES {
-                if was[s] != self.root[s] {
-                    sq.push(s);
-                    lbl.push(was[s]);
-                }
-            }
-            cands.push(Candidate { san: None, kind: 1, is_special: 0.0, sq, lbl });
-            self.has_behind = true;
-        }
-
-        for mv in position.legal_moves() {
-            let san = make_san(position, mv);
-            let is_special = if san.contains('x') || san.starts_with("O-O") || san.contains('=') { 1.0 } else { 0.0 };
-            let mut next = position.clone();
-            next.play(mv);
-            let after = labels_of(&next.board.squares);
-            let (mut sq, mut lbl) = (Vec::new(), Vec::new());
-            for s in 0..NUM_SQUARES {
-                if after[s] != self.root[s] {
-                    sq.push(s);
-                    lbl.push(after[s]);
-                }
-            }
-            cands.push(Candidate { san: Some(san), kind: 2, is_special, sq, lbl });
-        }
-
-        self.candidates = cands;
-        self.done = false;
-        self.streak = 0;
-        self.streak_san = None;
-        Ok(())
-    }
-}
-
-/// Checks a frame is the right size for the trackers
-#[must_use]
-pub const fn is_frame(update: &[f64]) -> bool {
-    update.len() == FRAME_LEN
 }

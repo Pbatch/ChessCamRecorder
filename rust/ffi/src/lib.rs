@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chesscam_core::board::Color as CoreColor;
 use chesscam_core::fit::{BoardFit as CoreFit, Roi as CoreRoi};
 use chesscam_core::game::{Game as CoreGame, make_pgn as core_make_pgn};
+use chesscam_core::game_board::GameBoard as CoreBoard;
 use chesscam_core::pgn::make_outcome;
 use chesscam_core::position::PositionError;
 use chesscam_core::san::make_uci;
@@ -237,7 +238,8 @@ fn headers_of(headers: Vec<Header>) -> Vec<(String, String)> {
 /// If the game's start FEN can't be read or isn't a legal position
 #[uniffi::export]
 pub fn make_pgn(game: Game, headers: Vec<Header>) -> Result<String, ChessError> {
-    Ok(core_make_pgn(&game.start, &game.moves, &game.times, &headers_of(headers))?)
+    let board = CoreBoard::from_moves(&game.start, &game.moves)?;
+    Ok(core_make_pgn(&board, &game.times, &headers_of(headers)))
 }
 
 /// How a session reads the board
@@ -305,9 +307,9 @@ fn events_of(events: Vec<session::Event>) -> Vec<Event> {
         .map(|event| match event {
             session::Event::Update(game) => Event::Update { game: game.into() },
             session::Event::Roi(roi) => Event::Crop { roi: roi.map(Roi::from) },
-            session::Event::Orientation(corners) => {
-                Event::Orientation { corners: corners.iter().map(std::string::ToString::to_string).collect() }
-            }
+            session::Event::Orientation(orientation) => Event::Orientation {
+                corners: orientation.corners().iter().map(std::string::ToString::to_string).collect(),
+            },
         })
         .collect()
 }
@@ -378,7 +380,7 @@ impl Session {
 
     /// The game so far
     pub fn game(&self) -> Game {
-        self.lock().game().clone().into()
+        self.lock().game().into()
     }
 
     /// Whether it is reading the board, rather than paused
@@ -418,21 +420,13 @@ impl Session {
     }
 
     /// Takes a read of `crop()` of a `width` x `height` video, made at `epoch`
-    ///
-    /// # Errors
-    ///
-    /// Never: the game's start position is always legal
-    pub fn on_read(&self, epoch: u64, detection: Detection, width: f64, height: f64) -> Result<Step, ChessError> {
-        Ok(self.lock().on_read(epoch, &(&detection).into(), width, height)?.into())
+    pub fn on_read(&self, epoch: u64, detection: Detection, width: f64, height: f64) -> Step {
+        self.lock().on_read(epoch, &(&detection).into(), width, height).into()
     }
 
     /// Takes the read `Step::ReadAgain` asked for, in place of the first read
-    ///
-    /// # Errors
-    ///
-    /// Never: the game's start position is always legal
-    pub fn on_reread(&self, epoch: u64, detection: Detection, width: f64, height: f64) -> Result<Step, ChessError> {
-        Ok(self.lock().on_reread(epoch, &(&detection).into(), width, height)?.into())
+    pub fn on_reread(&self, epoch: u64, detection: Detection, width: f64, height: f64) -> Step {
+        self.lock().on_reread(epoch, &(&detection).into(), width, height).into()
     }
 
     /// Looks for the board afresh, e.g. in a new video
@@ -475,12 +469,8 @@ impl Session {
     }
 
     /// The game so far as PGN, with any extra headers (e.g. White, Black, Event)
-    ///
-    /// # Errors
-    ///
-    /// Never: the game's start position is always legal
-    pub fn pgn(&self, headers: Vec<Header>) -> Result<String, ChessError> {
-        Ok(self.lock().pgn(&headers_of(headers))?)
+    pub fn pgn(&self, headers: Vec<Header>) -> String {
+        self.lock().pgn(&headers_of(headers))
     }
 }
 
@@ -522,7 +512,7 @@ impl GameBoard {
     /// If the start FEN can't be read or isn't a legal position
     #[uniffi::constructor]
     pub fn from_moves(moves: String, start: String) -> Result<Arc<Self>, ChessError> {
-        Ok(Arc::new(Self(Mutex::new(chesscam_core::make_board(&moves, &start)?))))
+        Ok(Arc::new(Self(Mutex::new(CoreBoard::from_moves(&start, &moves)?))))
     }
 
     /// The start position, as FEN

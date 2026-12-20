@@ -5,9 +5,5 @@ description = "ChessCam's move tracking and chess rules, shared by the web (WASM
 edition.workspace = true
 license.workspace = true
 
-[dependencies]
-# fdlibm ports, as V8 uses, so every platform computes the same results as the browser did
-libm = "0.2"
-
 [lints]
 workspace = true

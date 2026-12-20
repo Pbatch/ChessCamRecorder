@@ -1,69 +1,44 @@
-//! A game's move times and its PGN.
+//! A game as the app keeps it, its move times and its PGN.
 
 use crate::START_FEN;
-use crate::game_board::make_board;
-use crate::js;
+use crate::game_board::GameBoard;
 use crate::pgn::{PgnMove, make_clock, make_outcome, write_pgn};
-use crate::position::{Position, PositionError};
 
-/// The times of the moves `after` shares with the game (`before`, timed by `times`), from the start
-///
-/// # Errors
-///
-/// If `start` isn't a legal position or a move of `before` or `after` can't be played
-pub fn kept_times(start: &str, before: &str, times: &[f64], after: &str) -> Result<Vec<f64>, PositionError> {
-    let before = make_board(before, start)?.history;
-    let after = make_board(after, start)?.history;
-    let mut kept = 0;
-    while kept < before.len().min(times.len()) && after.get(kept).is_some_and(|entry| entry.san == before[kept].san) {
-        kept += 1;
-    }
-    Ok(times[..kept].to_vec())
+/// The times of the moves `after` shares with the game `before`, which `times` timed
+#[must_use]
+pub fn kept_times(before: &GameBoard, times: &[f64], after: &GameBoard) -> Vec<f64> {
+    let kept = before.shared_moves(after).min(times.len());
+    times[..kept].to_vec()
 }
 
 /// The times of the moves of `after`, given those of the game `before`.
 ///
 /// Moves kept from before keep their times, so a move shown before it was confirmed is timed from when it was first
-/// seen. New moves are timed at `elapsed`, less how long ago each was seen (`ago`, ms, by index in the game, NaN for
-/// none), as a move the tracker corrects may have been played a few seconds before it was shown, and without
-/// `elapsed` the game is untimed.
-///
-/// # Errors
-///
-/// If `start` isn't a legal position or a move of `before` or `after` can't be played
+/// seen. New moves are timed at `elapsed`, less how long ago each was seen (`ago`, ms, by index in the game), as a move
+/// the tracker corrects may have been played a few seconds before it was shown. Without `elapsed` the game is untimed.
+#[must_use]
 pub fn update_times(
-    start: &str,
-    before: &str,
+    before: &GameBoard,
     times: &[f64],
-    after: &str,
+    after: &GameBoard,
     elapsed: Option<f64>,
-    ago: &[f64],
-) -> Result<Vec<f64>, PositionError> {
-    let Some(elapsed) = elapsed else { return Ok(Vec::new()) };
-    let mut out = kept_times(start, before, times, after)?;
-    let count = make_board(after, start)?.history.len();
-    for i in out.len()..count {
-        let ago_i = ago.get(i).copied().filter(|a| !a.is_nan()).unwrap_or(0.0);
-        let previous = if i == 0 { 0.0 } else { out.get(i - 1).copied().unwrap_or(0.0) };
+    ago: &[Option<f64>],
+) -> Vec<f64> {
+    let Some(elapsed) = elapsed else { return Vec::new() };
+    let mut out = kept_times(before, times, after);
+    for i in out.len()..after.history.len() {
+        let ago = ago.get(i).copied().flatten().unwrap_or(0.0);
+        let previous = out.last().copied().unwrap_or(0.0);
         // Never before the move before it
-        out.push(js::max(elapsed - ago_i, previous));
+        out.push((elapsed - ago).max(previous));
     }
-    Ok(out)
+    out
 }
 
 /// Full PGN for export, with the seven standard tags plus any extra headers, and with times, the time each move took
 /// as a [%emt] comment
-///
-/// # Errors
-///
-/// If `start` isn't a legal position or a move can't be played
-pub fn make_pgn(
-    start: &str,
-    moves: &str,
-    times: &[f64],
-    headers: &[(String, String)],
-) -> Result<String, PositionError> {
-    let board = make_board(moves, start)?;
+#[must_use]
+pub fn make_pgn(board: &GameBoard, times: &[f64], headers: &[(String, String)]) -> String {
     let pgn_moves: Vec<PgnMove> = board
         .history
         .iter()
@@ -71,9 +46,9 @@ pub fn make_pgn(
         .map(|(index, entry)| PgnMove {
             san: entry.san.clone(),
             // Whole seconds, as detection is only good to about a second
-            comment: (index < times.len()).then(|| {
+            comment: times.get(index).map(|&time| {
                 let previous = if index == 0 { 0.0 } else { times[index - 1] };
-                format!("[%emt {}]", make_clock((times[index] - previous) / 1000.0))
+                format!("[%emt {}]", make_clock((time - previous) / 1000.0))
             }),
         })
         .collect();
@@ -90,20 +65,20 @@ pub fn make_pgn(
     .map(|&(k, v)| (k.to_string(), v.to_string()))
     .collect();
     let mut set = |key: &str, value: &str| match tags.iter_mut().find(|(k, _)| k == key) {
-        // A Map keeps a key where it was first set
+        // A tag set again keeps its place
         Some(entry) => entry.1 = value.to_string(),
         None => tags.push((key.to_string(), value.to_string())),
     };
-    if start != START_FEN {
+    if board.start != START_FEN {
         set("SetUp", "1");
-        set("FEN", start);
+        set("FEN", &board.start);
     }
     for (key, value) in headers {
         set(key, value);
     }
     let result = tags.iter().find(|(k, _)| k == "Result").map_or_else(|| "*".to_string(), |(_, v)| v.clone());
-    let start_position = Position::from_fen(start)?;
-    Ok(write_pgn(&tags, &pgn_moves, start_position.turn, start_position.fullmoves, &result))
+    let start = board.start_position();
+    write_pgn(&tags, &pgn_moves, start.turn, start.fullmoves, &result)
 }
 
 /// A game as the app keeps it
@@ -139,7 +114,7 @@ impl Game {
 
     /// The game a board shows, from the same start, with the times given
     #[must_use]
-    pub fn from_board(board: &crate::GameBoard, from_opponent: bool, times: Vec<f64>) -> Self {
+    pub fn from_board(board: &GameBoard, from_opponent: bool, times: Vec<f64>) -> Self {
         Self {
             fen: board.fen(),
             moves: board.moves(),

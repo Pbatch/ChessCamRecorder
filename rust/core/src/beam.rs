@@ -17,12 +17,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::bayesian::{BayesianOptions, BayesianTracker, TrackerGame, TrackerMove};
-use crate::game_board::{GameBoard, make_board};
-use crate::js;
-use crate::moves::{MovesPair, get_moves_pairs};
-use crate::position::{Position, PositionError};
-use crate::san::parse_san;
+use crate::bayesian::{BayesianOptions, BayesianTracker, TrackerMove};
+use crate::game_board::GameBoard;
+use crate::moves::{Line, lines};
+use crate::position::{Move, Position, PositionKey};
+use crate::san::make_san;
+use crate::tracker::{MoveTracker, TrackedMove};
 
 /// How wide the beam is
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,244 +36,199 @@ pub struct BeamOptions {
 /// Tuned on the 95-game validation split and verified on the 78-game held-out test split
 pub const DEFAULT_BEAM_OPTIONS: BeamOptions = BeamOptions { width: 8, margin: 60.0 };
 
-/// What a tracker shows: the whole game, and when each move was played (the `now` of the frame its tracker played it
-/// on, or None for a provisional move or one from before the tracker started)
-#[derive(Clone, Debug)]
-pub struct TrackedMove {
-    /// The whole game
-    pub board: GameBoard,
-    /// When each of its moves was played, in ms
-    pub times: Vec<Option<f64>>,
-}
-
-/// What the tracker needs to know of the app's game
-#[derive(Clone, Copy, Debug)]
-pub struct TrackedGame<'a> {
-    /// The start position, as FEN
-    pub start: &'a str,
-    /// Numbered SAN from the start position
-    pub moves: &'a str,
-}
-
 /// One way the game may have gone since the moves that are final
 #[derive(Clone, Debug)]
 pub struct History {
     /// Moves after the final ones
-    pub sans: Vec<String>,
-    /// When each of `sans` was played, in ms
+    pub moves: Vec<Move>,
+    /// When each of `moves` was played, in ms
     pub times: Vec<f64>,
-    /// The position after `sans`
+    /// The position after `moves`
     pub position: Position,
-    moves_pairs: Arc<Vec<MovesPair>>,
     tracker: BayesianTracker,
     /// The log-probability of every frame given the moves, plus the log of each share taken when splitting
     pub score: f64,
-    /// The move shown provisionally after `sans`, if any
-    pub greedy: Option<String>,
+    /// The move shown provisionally after `moves`, if any
+    pub greedy: Option<Move>,
 }
 
 /// Follows the best few histories of the game
 pub struct BeamTracker {
     options: BeamOptions,
     tracker_options: BayesianOptions,
-    /// The game up to the moves that are final, and the histories on from it. None until the first frame.
-    start: String,
-    finals: Vec<String>,
+    /// The game up to the moves that are final
+    finals: GameBoard,
+    /// When each final move was played, in ms, if this tracker played it
     final_times: Vec<Option<f64>>,
-    histories: Option<Vec<History>>,
-    /// The moves the app's game had when this tracker last checked or changed it, to see if anything else changed it
-    known: Option<String>,
-    /// The game last shown, as SAN with the provisional move, to show a change only once
-    shown: String,
-    /// Moves and replies from each position, by its key, shared between histories
-    pairs: HashMap<String, Arc<Vec<MovesPair>>>,
+    /// The ways on from the final moves, best first; none before the first restart
+    histories: Vec<History>,
+    /// The moves last shown, with the provisional move, to show a change only once
+    shown: Vec<Move>,
+    /// Moves and replies from each position, shared between histories
+    lines: HashMap<PositionKey, Arc<Vec<Line>>>,
 }
 
 impl BeamTracker {
-    /// A tracker that starts from the app's game on the first frame
+    /// A tracker that reads nothing until it is given a game with `restart`
     #[must_use]
     pub fn new(tracker_options: BayesianOptions, options: BeamOptions) -> Self {
         Self {
             options,
             tracker_options,
-            start: String::new(),
-            finals: Vec::new(),
+            finals: GameBoard::default(),
             final_times: Vec::new(),
-            histories: None,
-            known: None,
-            shown: String::new(),
-            pairs: HashMap::new(),
+            histories: Vec::new(),
+            shown: Vec::new(),
+            lines: HashMap::new(),
         }
     }
 
     /// The histories kept, best first
     #[must_use]
     pub fn histories(&self) -> &[History] {
-        self.histories.as_deref().unwrap_or(&[])
+        &self.histories
     }
 
-    /// `update` is a 64x13 frame in square order, `now` its time in ms, and `game` the game as it is now. Returns the
-    /// game to show, if it changed.
-    ///
-    /// # Errors
-    ///
-    /// If the game's start FEN can't be read or isn't a legal position
-    ///
-    /// # Panics
-    ///
-    /// If a Bayesian tracker plays a move that isn't legal, which it never does
-    pub fn update(
-        &mut self,
-        update: &[f64],
-        now: f64,
-        game: TrackedGame,
-    ) -> Result<Option<TrackedMove>, PositionError> {
-        let restart = self.histories.is_none() || game.start != self.start || self.known.as_deref() != Some(game.moves);
-        let histories = if restart { self.restart(&game)? } else { self.histories.take().unwrap_or_default() };
-        let mut next: Vec<History> = Vec::with_capacity(histories.len() * 2);
-        for mut history in histories {
-            let mv = history.tracker.update(
-                update,
-                now,
-                TrackerGame { moves_pairs: &history.moves_pairs, position: &history.position },
-            );
-            history.score += history.tracker.frame_log_likelihood();
-            match mv {
-                None => next.push(history),
-                Some(TrackerMove::Greedy(san)) => {
-                    history.greedy = san;
-                    next.push(history);
-                }
-                Some(TrackerMove::Played(san)) => {
-                    // Split: a copy plays the move, and this history goes on without it
-                    let played = history.tracker.clone();
-                    let share = history.tracker.exclude(&san);
-                    let mut position = history.position.clone();
-                    let chess_move = parse_san(&position, &san)
-                        .unwrap_or_else(|| panic!("The tracker played {san}, which is illegal here"));
-                    position.play(chess_move);
-                    let moves_pairs = self.moves_pairs(&position);
-                    let mut sans = history.sans.clone();
-                    sans.push(san);
-                    let mut times = history.times.clone();
-                    times.push(now);
-                    next.push(History {
-                        sans,
-                        times,
-                        position,
-                        moves_pairs,
-                        tracker: played,
-                        score: history.score + js::ln(share),
-                        greedy: None,
-                    });
-                    if share < 1.0 {
-                        history.score += js::ln(1.0 - share);
-                        history.greedy = None;
-                        next.push(history);
-                    }
-                }
-            }
-        }
-        let mut kept = self.prune(next);
-        self.finalise(&mut kept);
-
-        let best = &kept[0];
-        let mut sans: Vec<String> = self.finals.clone();
-        sans.extend(best.sans.iter().cloned());
-        sans.extend(best.greedy.iter().cloned());
-        let shown = sans.join(" ");
-        let mut times = self.final_times.clone();
-        times.extend(best.times.iter().map(|&t| Some(t)));
-        if best.greedy.is_some() {
-            times.push(None);
-        }
-        self.histories = Some(kept);
-        if shown == self.shown {
-            return Ok(None);
-        }
-        self.shown = shown;
-        let mut board = GameBoard::new(&self.start)?;
-        for san in &sans {
-            board.play_san(san);
-        }
-        self.known = Some(board.moves());
-        Ok(Some(TrackedMove { board, times }))
-    }
-
-    /// One history from the app's game, all of whose moves are final
-    fn restart(&mut self, game: &TrackedGame) -> Result<Vec<History>, PositionError> {
-        let board = make_board(game.moves, game.start)?;
-        self.start = game.start.to_string();
-        self.finals = board.history.iter().map(|entry| entry.san.clone()).collect();
-        self.final_times = vec![None; self.finals.len()];
-        self.known = Some(game.moves.to_string());
-        self.shown = self.finals.join(" ");
-        let position = board.position().clone();
-        let moves_pairs = self.moves_pairs(&position);
-        Ok(vec![History {
-            sans: Vec::new(),
-            times: Vec::new(),
-            position,
-            moves_pairs,
-            tracker: BayesianTracker::new(self.tracker_options),
-            score: 0.0,
-            greedy: None,
-        }])
+    /// A history's moves in SAN, then its provisional move's, if any
+    #[must_use]
+    pub fn sans(&self, history: &History) -> (Vec<String>, Option<String>) {
+        let mut position = self.finals.position().clone();
+        let sans = history
+            .moves
+            .iter()
+            .map(|&mv| {
+                let san = make_san(&position, mv);
+                position.play(mv);
+                san
+            })
+            .collect();
+        (sans, history.greedy.map(|mv| make_san(&position, mv)))
     }
 
     /// The best histories, best first, one per position, with scores relative to the best
     fn prune(&self, mut histories: Vec<History>) -> Vec<History> {
-        // Stable, as Array.prototype.sort is, so ties keep their order
-        histories.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        let margin = self.options.margin;
+        // Stable, so ties keep their order
+        histories.sort_by(|a, b| b.score.total_cmp(&a.score));
         let top = histories[0].score;
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<PositionKey> = HashSet::new();
         let mut kept: Vec<History> = Vec::new();
         for history in histories {
-            let key = history.position.key();
-            if seen.contains(&key) || history.score < top - margin {
+            if history.score < top - self.options.margin || !seen.insert(history.position.key()) {
                 continue;
             }
-            seen.insert(key);
             kept.push(history);
             if kept.len() == self.options.width {
                 break;
             }
         }
-        let best = kept[0].score;
         for history in &mut kept {
-            history.score -= best;
+            history.score -= top;
         }
         kept
     }
 
     /// Moves every history has are final
     fn finalise(&mut self, histories: &mut [History]) {
-        let mut shared = 0;
-        while histories.iter().all(|h| shared < h.sans.len() && h.sans[shared] == histories[0].sans[shared]) {
-            shared += 1;
-        }
+        let first = &histories[0].moves;
+        let shared =
+            (0..first.len()).take_while(|&i| histories.iter().all(|h| h.moves.get(i) == Some(&first[i]))).count();
         if shared == 0 {
             return;
         }
-        self.finals.extend(histories[0].sans[..shared].iter().cloned());
-        self.final_times.extend(histories[0].times[..shared].iter().map(|&t| Some(t)));
+        for (&mv, &time) in histories[0].moves[..shared].iter().zip(&histories[0].times) {
+            self.finals.play(mv);
+            self.final_times.push(Some(time));
+        }
         for history in histories.iter_mut() {
-            history.sans.drain(..shared);
+            history.moves.drain(..shared);
             history.times.drain(..shared);
         }
     }
 
-    fn moves_pairs(&mut self, position: &Position) -> Arc<Vec<MovesPair>> {
-        let key = position.key();
-        if let Some(pairs) = self.pairs.get(&key) {
-            return Arc::clone(pairs);
+    fn lines(&mut self, position: &Position) -> Arc<Vec<Line>> {
+        if self.lines.len() > 500 {
+            self.lines.clear();
         }
-        if self.pairs.len() > 500 {
-            self.pairs.clear();
+        Arc::clone(self.lines.entry(position.key()).or_insert_with(|| Arc::new(lines(position))))
+    }
+
+    /// The history's tracker plays `mv`: a copy of the history plays it, taking that move's share, and the history
+    /// goes on without it, taking the rest (if any is left)
+    fn split(&mut self, mut history: History, mv: Move, now: f64, next: &mut Vec<History>) {
+        let mut tracker = history.tracker.clone();
+        let share = history.tracker.exclude(mv);
+        let mut position = history.position.clone();
+        position.play(mv);
+        tracker.advance(&self.lines(&position), &position);
+        let mut moves = history.moves.clone();
+        moves.push(mv);
+        let mut times = history.times.clone();
+        times.push(now);
+        next.push(History { moves, times, position, tracker, score: history.score + share.ln(), greedy: None });
+        if share < 1.0 {
+            history.score += (1.0 - share).ln();
+            history.greedy = None;
+            next.push(history);
         }
-        let pairs = Arc::new(get_moves_pairs(position));
-        self.pairs.insert(key, Arc::clone(&pairs));
-        pairs
+    }
+}
+
+impl MoveTracker for BeamTracker {
+    /// One history from the game, all of whose moves are final
+    fn restart(&mut self, game: &GameBoard) {
+        let position = game.position().clone();
+        let lines = self.lines(&position);
+        self.finals = game.clone();
+        self.final_times = vec![None; game.history.len()];
+        self.shown = game.moves_played().collect();
+        self.histories = vec![History {
+            moves: Vec::new(),
+            times: Vec::new(),
+            tracker: BayesianTracker::new(self.tracker_options, &lines, &position),
+            position,
+            score: 0.0,
+            greedy: None,
+        }];
+    }
+
+    fn update(&mut self, frame: &[f64], now: f64) -> Option<TrackedMove> {
+        if self.histories.is_empty() {
+            return None;
+        }
+        let mut next: Vec<History> = Vec::with_capacity(self.histories.len() * 2);
+        for mut history in std::mem::take(&mut self.histories) {
+            let mv = history.tracker.update(frame, now);
+            history.score += history.tracker.frame_log_likelihood();
+            match mv {
+                None => next.push(history),
+                Some(TrackerMove::Greedy(mv)) => {
+                    history.greedy = mv;
+                    next.push(history);
+                }
+                Some(TrackerMove::Played(mv)) => self.split(history, mv, now, &mut next),
+            }
+        }
+        let mut kept = self.prune(next);
+        self.finalise(&mut kept);
+        self.histories = kept;
+
+        let best = &self.histories[0];
+        let shown: Vec<Move> =
+            self.finals.moves_played().chain(best.moves.iter().copied()).chain(best.greedy).collect();
+        if shown == self.shown {
+            return None;
+        }
+        self.shown = shown;
+        let mut board = self.finals.clone();
+        let mut times = self.final_times.clone();
+        for (&mv, &time) in best.moves.iter().zip(&best.times) {
+            board.play(mv);
+            times.push(Some(time));
+        }
+        if let Some(mv) = best.greedy {
+            board.play(mv);
+            times.push(None);
+        }
+        Some(TrackedMove { board, times })
     }
 }

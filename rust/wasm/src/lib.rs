@@ -6,13 +6,15 @@
 
 use chesscam_core::autocrop::{self, AutoCrop};
 use chesscam_core::bayesian::BayesianOptions;
-use chesscam_core::beam::{BeamOptions, BeamTracker, TrackedGame, TrackedMove};
-use chesscam_core::board::{Board, Color, make_board_fen, parse_board_fen};
+use chesscam_core::beam::{BeamOptions, BeamTracker};
+use chesscam_core::board::{Board, Color, Piece, ROLES, Square};
 use chesscam_core::fit::{self, BoardFit, Roi};
-use chesscam_core::game_board::{self, GameBoard};
+use chesscam_core::game_board::GameBoard;
+use chesscam_core::model::Orientation;
 use chesscam_core::play::{PlayOptions, PlayTracker, PlayWeights, TENSOR_NAMES};
 use chesscam_core::position::{Move, Position, PositionError, Setup, make_fen, parse_fen};
 use chesscam_core::session::{Detection, Event, GameChange, Session, SessionOptions, Step};
+use chesscam_core::tracker::{MoveTracker, TrackedMove};
 use chesscam_core::{game, model, pgn, read, san};
 use wasm_bindgen::prelude::*;
 
@@ -23,9 +25,41 @@ fn throw(error: PositionError) -> JsValue {
     })
 }
 
+/// A piece as the TypeScript numbers it: 0 for an empty square, 1 to 6 for White's pawn to king, 7 to 12 for Black's
+fn code(piece: Option<Piece>) -> i8 {
+    piece.map_or(0, |piece| {
+        let role = ROLES.iter().position(|&role| role == piece.role).and_then(|i| i8::try_from(i).ok()).unwrap_or(0);
+        role + if piece.color == Color::White { 1 } else { 7 }
+    })
+}
+
+/// The piece a code numbers
+fn piece_of(code: i8) -> Option<Piece> {
+    let color = if code > 6 { Color::Black } else { Color::White };
+    let role = ROLES.get(usize::try_from((code - 1) % 6).ok()?)?;
+    (1..=12).contains(&code).then_some(Piece::new(*role, color))
+}
+
+/// Each square's piece code, a1 to h8
+fn codes(board: &Board) -> Vec<i8> {
+    board.squares().map(|(_, piece)| code(piece)).collect()
+}
+
 fn board_of(squares: &[i8]) -> Result<Board, JsValue> {
-    let squares: [i8; 64] = squares.try_into().map_err(|_| JsValue::from_str("A board has 64 squares"))?;
-    Ok(Board { squares })
+    if squares.len() != 64 {
+        return Err(JsValue::from_str("A board has 64 squares"));
+    }
+    let mut board = Board::empty();
+    for (square, &piece) in Square::all().zip(squares) {
+        board.set(square, piece_of(piece));
+    }
+    Ok(board)
+}
+
+/// A move counter, as a whole number
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates, as move counters are small")]
+const fn counter(value: f64) -> u32 {
+    value as u32
 }
 
 const fn turn_of(white: bool) -> Color {
@@ -44,14 +78,14 @@ fn setup_of(
         board: board_of(squares)?,
         turn: turn_of(white),
         castling,
-        ep_square: u8::try_from(ep).ok().filter(|&square| square < 64),
-        halfmoves,
-        fullmoves,
+        ep_square: u8::try_from(ep).ok().and_then(Square::new),
+        halfmoves: counter(halfmoves),
+        fullmoves: counter(fullmoves),
     })
 }
 
-fn square_or_none(square: Option<u8>) -> i32 {
-    square.map_or(-1, i32::from)
+fn square_or_none(square: Option<Square>) -> i32 {
+    square.map_or(-1, |square| i32::from(square.number()))
 }
 
 /// A legal position
@@ -121,13 +155,13 @@ impl WasmPosition {
     /// What makes positions the same for repetition: the board, the side to move, castling and en passant
     #[must_use]
     pub fn key(&self) -> String {
-        self.0.key()
+        self.0.fen().split(' ').take(4).collect::<Vec<_>>().join(" ")
     }
 
     /// Each square's piece code, a1 to h8
     #[must_use]
     pub fn squares(&self) -> Vec<i8> {
-        self.0.board.squares.to_vec()
+        codes(&self.0.board)
     }
 
     /// Whether White is to move
@@ -150,17 +184,17 @@ impl WasmPosition {
 
     /// Moves since the last capture or pawn move
     #[must_use]
-    pub fn halfmoves(&self) -> f64 {
+    pub fn halfmoves(&self) -> u32 {
         self.0.halfmoves
     }
 
     /// The number of the move, from 1
     #[must_use]
-    pub fn fullmoves(&self) -> f64 {
+    pub fn fullmoves(&self) -> u32 {
         self.0.fullmoves
     }
 
-    /// Every legal move, encoded, in the order the TypeScript listed them
+    /// Every legal move, encoded, by the square it is from
     #[wasm_bindgen(js_name = legalMoves)]
     pub fn legal_moves(&self) -> Vec<u32> {
         self.0.legal_moves().into_iter().map(Move::encode).collect()
@@ -263,13 +297,13 @@ impl WasmPosition {
 #[wasm_bindgen(js_name = parseFen)]
 pub fn parse_fen_fields(fen: &str) -> Result<Vec<f64>, JsValue> {
     let setup = parse_fen(fen).map_err(|error| throw(PositionError::Fen(error)))?;
-    let mut out: Vec<f64> = setup.board.squares.iter().map(|&p| f64::from(p)).collect();
+    let mut out: Vec<f64> = codes(&setup.board).into_iter().map(f64::from).collect();
     out.extend([
         if setup.turn == Color::White { 1.0 } else { 0.0 },
         f64::from(setup.castling),
         f64::from(square_or_none(setup.ep_square)),
-        setup.halfmoves,
-        setup.fullmoves,
+        f64::from(setup.halfmoves),
+        f64::from(setup.fullmoves),
     ]);
     Ok(out)
 }
@@ -298,14 +332,14 @@ pub fn make_fen_fields(
 /// Throws a message if the board isn't 64 squares
 #[wasm_bindgen(js_name = makeBoardFen)]
 pub fn make_board_fen_of(squares: &[i8]) -> Result<String, JsValue> {
-    Ok(make_board_fen(&board_of(squares)?))
+    Ok(board_of(squares)?.fen())
 }
 
 /// The piece codes the board part of a FEN gives, a1 to h8, or nothing if it can't be read
 #[wasm_bindgen(js_name = parseBoardFen)]
 #[must_use]
 pub fn parse_board_fen_of(text: &str) -> Option<Vec<i8>> {
-    parse_board_fen(text).map(|board| board.squares.to_vec())
+    Board::from_fen(text).map(|board| codes(&board))
 }
 
 /// The move, or -1 if the text isn't UCI
@@ -359,7 +393,7 @@ impl WasmGameBoard {
     /// Throws "fen:<fen>" if the FEN can't be read, or "illegal:<reason>" if it isn't a legal position
     #[wasm_bindgen(js_name = makeBoard)]
     pub fn make_board(moves: &str, start: &str) -> Result<Self, JsValue> {
-        game_board::make_board(moves, start).map(WasmGameBoard).map_err(throw)
+        GameBoard::from_moves(start, moves).map(WasmGameBoard).map_err(throw)
     }
 
     /// A copy, to play moves on
@@ -445,7 +479,8 @@ impl WasmGameBoard {
 /// Throws "fen:<fen>" if the FEN can't be read, or "illegal:<reason>" if it isn't a legal position
 #[wasm_bindgen(js_name = keptTimes)]
 pub fn kept_times(start: &str, before: &str, times: &[f64], after: &str) -> Result<Vec<f64>, JsValue> {
-    game::kept_times(start, before, times, after).map_err(throw)
+    let (before, after) = (board(start, before)?, board(start, after)?);
+    Ok(game::kept_times(&before, times, &after))
 }
 
 /// The times of the moves of `after`, given those of the game `before` (see `chesscam_core::game::update_times`).
@@ -463,7 +498,9 @@ pub fn update_times(
     elapsed: Option<f64>,
     ago: &[f64],
 ) -> Result<Vec<f64>, JsValue> {
-    game::update_times(start, before, times, after, elapsed, ago).map_err(throw)
+    let (before, after) = (board(start, before)?, board(start, after)?);
+    let ago: Vec<Option<f64>> = ago.iter().map(|&a| (!a.is_nan()).then_some(a)).collect();
+    Ok(game::update_times(&before, times, &after, elapsed, &ago))
 }
 
 /// Full PGN for export, with the seven standard tags plus the headers `keys` and `values`, and with each move's time
@@ -480,7 +517,11 @@ pub fn make_pgn(
     values: Vec<String>,
 ) -> Result<String, JsValue> {
     let headers: Vec<(String, String)> = keys.into_iter().zip(values).collect();
-    game::make_pgn(start, moves, times, &headers).map_err(throw)
+    Ok(game::make_pgn(&board(start, moves)?, times, &headers))
+}
+
+fn board(start: &str, moves: &str) -> Result<GameBoard, JsValue> {
+    GameBoard::from_moves(start, moves).map_err(throw)
 }
 
 /// What a tracker shows: the game, and when each move was played in ms (NaN for none)
@@ -502,9 +543,35 @@ impl WasmTracked {
     }
 }
 
+/// A tracker given the app's game as text each frame, as the TypeScript API has it: it starts again from the game
+/// whenever that isn't the game it last showed
+struct Following<T> {
+    tracker: T,
+    /// The start and moves of the game the tracker follows
+    known: Option<(String, String)>,
+}
+
+impl<T: MoveTracker> Following<T> {
+    const fn new(tracker: T) -> Self {
+        Self { tracker, known: None }
+    }
+
+    fn update(&mut self, frame: &[f64], now: f64, start: &str, moves: &str) -> Result<Option<WasmTracked>, JsValue> {
+        if self.known.as_ref().is_none_or(|(s, m)| s != start || m != moves) {
+            self.tracker.restart(&board(start, moves)?);
+            self.known = Some((start.to_string(), moves.to_string()));
+        }
+        let shown = self.tracker.update(frame, now);
+        if let Some(shown) = &shown {
+            self.known = Some((start.to_string(), shown.board.moves()));
+        }
+        Ok(shown.map(WasmTracked))
+    }
+}
+
 /// The tracker of every mode but play (`chesscam_core::beam`)
 #[wasm_bindgen]
-pub struct WasmBeamTracker(BeamTracker);
+pub struct WasmBeamTracker(Following<BeamTracker>);
 
 #[wasm_bindgen]
 impl WasmBeamTracker {
@@ -512,10 +579,10 @@ impl WasmBeamTracker {
     #[wasm_bindgen(constructor)]
     #[must_use]
     pub fn new(move_chance: f64, threshold: f64, flip_chance: f64, width: u32, margin: f64) -> Self {
-        Self(BeamTracker::new(
+        Self(Following::new(BeamTracker::new(
             BayesianOptions { move_chance, threshold, flip_chance },
             BeamOptions { width: width as usize, margin },
-        ))
+        )))
     }
 
     /// `update` is a 64x13 frame in square order, and the game is the app's: its start position and moves. Returns the
@@ -531,49 +598,51 @@ impl WasmBeamTracker {
         start: &str,
         moves: &str,
     ) -> Result<Option<WasmTracked>, JsValue> {
-        Ok(self.0.update(update, now, TrackedGame { start, moves }).map_err(throw)?.map(WasmTracked))
+        self.0.update(update, now, start, moves)
     }
 
     /// How many histories are kept
     #[wasm_bindgen(js_name = historyCount)]
     #[must_use]
     pub fn history_count(&self) -> usize {
-        self.0.histories().len()
+        self.0.tracker.histories().len()
     }
 
-    /// A history's moves after the final ones, by its index, best first
+    /// A history's moves after the final ones in SAN, by its index, best first
     #[wasm_bindgen(js_name = historySans)]
     #[must_use]
     pub fn history_sans(&self, index: usize) -> Vec<String> {
-        self.0.histories()[index].sans.clone()
+        let tracker = &self.0.tracker;
+        tracker.sans(&tracker.histories()[index]).0
     }
 
     /// When each of a history's moves was played, in ms
     #[wasm_bindgen(js_name = historyTimes)]
     #[must_use]
     pub fn history_times(&self, index: usize) -> Vec<f64> {
-        self.0.histories()[index].times.clone()
+        self.0.tracker.histories()[index].times.clone()
     }
 
     /// A history's score, as a log-probability
     #[wasm_bindgen(js_name = historyScore)]
     #[must_use]
     pub fn history_score(&self, index: usize) -> f64 {
-        self.0.histories()[index].score
+        self.0.tracker.histories()[index].score
     }
 
-    /// The move a history shows provisionally, if any
+    /// The move a history shows provisionally in SAN, if any
     #[wasm_bindgen(js_name = historyGreedy)]
     #[must_use]
     pub fn history_greedy(&self, index: usize) -> Option<String> {
-        self.0.histories()[index].greedy.clone()
+        let tracker = &self.0.tracker;
+        tracker.sans(&tracker.histories()[index]).1
     }
 
     /// The position after a history's moves, as FEN
     #[wasm_bindgen(js_name = historyFen)]
     #[must_use]
     pub fn history_fen(&self, index: usize) -> String {
-        self.0.histories()[index].position.fen()
+        self.0.tracker.histories()[index].position.fen()
     }
 }
 
@@ -587,7 +656,7 @@ const fn color_option(color: i32) -> Option<Color> {
 
 /// Play mode's tracker (`chesscam_core::play`)
 #[wasm_bindgen]
-pub struct WasmPlayTracker(PlayTracker);
+pub struct WasmPlayTracker(Following<PlayTracker>);
 
 #[wasm_bindgen]
 impl WasmPlayTracker {
@@ -599,25 +668,23 @@ impl WasmPlayTracker {
     /// Throws a message if `lengths` doesn't have every tensor, or `data` is too short for them
     #[wasm_bindgen(constructor)]
     pub fn new(color: i32, tau: f64, hold: u32, use_dt: bool, data: &[f32], lengths: &[u32]) -> Result<Self, JsValue> {
-        if lengths.is_empty() {
-            let options = PlayOptions { color: color_option(color), tau, hold };
-            return Ok(Self(PlayTracker::new(PlayWeights::default_weights(), options)));
-        }
-        if lengths.len() != TENSOR_NAMES.len() {
-            return Err(JsValue::from_str("The play weights need every tensor"));
-        }
-        let mut tensors = Vec::with_capacity(lengths.len());
-        let mut offset = 0;
-        for &length in lengths {
-            let end = offset + length as usize;
-            let tensor = data.get(offset..end).ok_or_else(|| JsValue::from_str("The play weights are too short"))?;
-            tensors.push(tensor.to_vec());
-            offset = end;
-        }
-        Ok(Self(PlayTracker::new(
-            PlayWeights { use_dt, tensors },
-            PlayOptions { color: color_option(color), tau, hold },
-        )))
+        let weights = if lengths.is_empty() {
+            PlayWeights::default_weights()
+        } else {
+            let mut tensors = Vec::with_capacity(lengths.len());
+            let mut offset = 0;
+            for &length in lengths {
+                let end = offset + length as usize;
+                let tensor =
+                    data.get(offset..end).ok_or_else(|| JsValue::from_str("The play weights are too short"))?;
+                tensors.push(tensor.to_vec());
+                offset = end;
+            }
+            PlayWeights { use_dt, tensors }
+        };
+        let options = PlayOptions { color: color_option(color), tau, hold };
+        let tracker = PlayTracker::new(&weights, options).map_err(|error| JsValue::from_str(&error.to_string()))?;
+        Ok(Self(Following::new(tracker)))
     }
 
     /// The weights' tensors, in the order the constructor takes them
@@ -640,19 +707,18 @@ impl WasmPlayTracker {
         start: &str,
         moves: &str,
     ) -> Result<Option<WasmTracked>, JsValue> {
-        Ok(self.0.update(update, now, TrackedGame { start, moves }).map_err(throw)?.map(WasmTracked))
+        self.0.update(update, now, start, moves)
     }
 
     /// The side the user plays: 0 for White, 1 for Black, -1 for whichever side is to move
     #[wasm_bindgen(js_name = setColor)]
-    #[expect(clippy::missing_const_for_fn, reason = "wasm_bindgen can't export a const fn")]
     pub fn set_color(&mut self, color: i32) {
-        self.0.set_color(color_option(color));
+        self.0.tracker.set_color(color_option(color));
     }
 
-    /// Forgets every frame, and starts again from the game of the next
+    /// Forgets every frame, and looks for a move in the game afresh
     pub fn reset(&mut self) {
-        self.0.reset();
+        self.0.tracker.reset();
     }
 }
 
@@ -722,7 +788,7 @@ pub fn board_direction(corners: &[f64]) -> Vec<f64> {
 #[wasm_bindgen]
 #[must_use]
 pub fn project(h: &[f64], x: f64, y: f64) -> Vec<f64> {
-    fit::project(&fit::matrix(h), [x, y]).to_vec()
+    fit::project(&fit::homography(h), [x, y]).to_vec()
 }
 
 /// A box padded by `pad` of its size on every side, and above by at least `top_width_pad` of its width
@@ -780,16 +846,15 @@ impl WasmAutoCrop {
 #[wasm_bindgen(js_name = stateToBoard)]
 #[must_use]
 pub fn state_to_board(state: &[f64]) -> Vec<i8> {
-    read::state_to_board(state).squares.to_vec()
+    codes(&read::state_to_board(state))
 }
 
 /// The kings' squares (black, white) with the highest combined score
 #[wasm_bindgen(js_name = kingSquares)]
 #[must_use]
-#[expect(clippy::cast_possible_truncation, reason = "squares are below 64")]
 pub fn king_squares(state: &[f64]) -> Vec<u32> {
     let (black, white) = read::king_squares(state);
-    vec![black as u32, white as u32]
+    vec![u32::from(black.number()), u32::from(white.number())]
 }
 
 /// The model's probabilities, in FEN order, as a 64x13 frame in square order
@@ -810,7 +875,12 @@ pub fn to_direction(centroids: &[f32], width: f64, height: f64) -> Vec<f64> {
 #[wasm_bindgen(js_name = getOrientation)]
 #[must_use]
 pub fn get_orientation(x: f64, y: f64) -> Vec<String> {
-    model::get_orientation([x, y]).iter().map(std::string::ToString::to_string).collect()
+    corner_names(Orientation::of([x, y]))
+}
+
+/// The square names of the region's corners, clockwise from the top left
+fn corner_names(orientation: Orientation) -> Vec<String> {
+    orientation.corners().iter().map(std::string::ToString::to_string).collect()
 }
 
 const fn roi_of(values: &[f64]) -> Roi {
@@ -826,7 +896,7 @@ pub struct WasmStep {
     read_again: Option<Roi>,
     roi_changed: bool,
     roi: Option<Roi>,
-    orientation: Option<[&'static str; 4]>,
+    orientation: Option<Orientation>,
     game: bool,
 }
 
@@ -888,7 +958,7 @@ impl WasmStep {
     /// The board's corners, if its orientation changed
     #[must_use]
     pub fn orientation(&self) -> Option<Vec<String>> {
-        self.orientation.map(|corners| corners.iter().map(std::string::ToString::to_string).collect())
+        self.orientation.map(corner_names)
     }
 
     /// Whether the game changed
@@ -980,9 +1050,6 @@ impl WasmSession {
     /// A read: the 64x13 frame in square order, rank 8's direction (x, y) and the board's fit (as fitBoard gives it),
     /// if the model gave them
     ///
-    /// # Errors
-    ///
-    /// Throws as `WasmSession::new` would, which it never does once the session is made
     #[wasm_bindgen(js_name = onRead)]
     pub fn on_read(
         &mut self,
@@ -992,17 +1059,13 @@ impl WasmSession {
         fit: Option<Box<[f64]>>,
         width: f64,
         height: f64,
-    ) -> Result<WasmStep, JsValue> {
+    ) -> WasmStep {
         let epoch = self.full_epoch(epoch);
-        let step = self.0.on_read(epoch, &detection_of(update, direction, fit), width, height).map_err(throw)?;
-        Ok(WasmStep::of(step))
+        WasmStep::of(self.0.on_read(epoch, &detection_of(update, direction, fit), width, height))
     }
 
     /// The read a step that reads again asked for, in place of the first read
     ///
-    /// # Errors
-    ///
-    /// Throws as `WasmSession::new` would, which it never does once the session is made
     #[wasm_bindgen(js_name = onReread)]
     pub fn on_reread(
         &mut self,
@@ -1012,10 +1075,9 @@ impl WasmSession {
         fit: Option<Box<[f64]>>,
         width: f64,
         height: f64,
-    ) -> Result<WasmStep, JsValue> {
+    ) -> WasmStep {
         let epoch = self.full_epoch(epoch);
-        let step = self.0.on_reread(epoch, &detection_of(update, direction, fit), width, height).map_err(throw)?;
-        Ok(WasmStep::of(step))
+        WasmStep::of(self.0.on_reread(epoch, &detection_of(update, direction, fit), width, height))
     }
 
     /// Looks for the board afresh; whether the crop was dropped (to report as null)
@@ -1064,55 +1126,52 @@ impl WasmSession {
     }
 
     /// The game so far as PGN, with the headers `keys` and `values`
-    ///
-    /// # Errors
-    ///
-    /// Throws as `WasmSession::new` would, which it never does once the session is made
-    pub fn pgn(&self, keys: Vec<String>, values: Vec<String>) -> Result<String, JsValue> {
+    #[must_use]
+    pub fn pgn(&self, keys: Vec<String>, values: Vec<String>) -> String {
         let headers: Vec<(String, String)> = keys.into_iter().zip(values).collect();
-        self.0.pgn(&headers).map_err(throw)
+        self.0.pgn(&headers)
     }
 
     /// The game's position, as FEN
     #[wasm_bindgen(js_name = gameFen)]
     #[must_use]
     pub fn game_fen(&self) -> String {
-        self.0.game().fen.clone()
+        self.0.board().fen()
     }
 
     /// The game's moves, as numbered SAN
     #[wasm_bindgen(js_name = gameMoves)]
     #[must_use]
     pub fn game_moves(&self) -> String {
-        self.0.game().moves.clone()
+        self.0.board().moves()
     }
 
     /// The game's start position, as FEN
     #[wasm_bindgen(js_name = gameStart)]
     #[must_use]
     pub fn game_start(&self) -> String {
-        self.0.game().start.clone()
+        self.0.board().start.clone()
     }
 
     /// The game's last move in UCI, or ""
     #[wasm_bindgen(js_name = gameLastMove)]
     #[must_use]
     pub fn game_last_move(&self) -> String {
-        self.0.game().last_move.clone()
+        self.0.board().last_move()
     }
 
     /// Whether the game's last move came from outside the board
     #[wasm_bindgen(js_name = gameFromOpponent)]
     #[must_use]
     pub fn game_from_opponent(&self) -> bool {
-        self.0.game().from_opponent
+        self.0.from_opponent()
     }
 
     /// For a timed game, the ms since recording started at each move
     #[wasm_bindgen(js_name = gameTimes)]
     #[must_use]
     pub fn game_times(&self) -> Vec<f64> {
-        self.0.game().times.clone()
+        self.0.times().to_vec()
     }
 }
 

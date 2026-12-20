@@ -8,9 +8,11 @@
 )]
 
 use chesscam_core::START_FEN;
+use chesscam_core::board::Color;
 use chesscam_core::fit::{BoardFit, Roi};
 use chesscam_core::game::Game;
-use chesscam_core::labels::{FRAME_LEN, NUM_LABELS, code_to_label};
+use chesscam_core::labels::{FRAME_LEN, NUM_LABELS, labels_of};
+use chesscam_core::model::Orientation;
 use chesscam_core::play::{PlayWeights, TENSOR_NAMES};
 use chesscam_core::position::parse_fen;
 use chesscam_core::session::{Detection, Event, GameChange, Session, SessionOptions, Step};
@@ -21,9 +23,10 @@ const SURE: f64 = 0.999;
 
 fn one_hot(fen: &str) -> Vec<f64> {
     let board = parse_fen(fen).unwrap().board;
+    let labels = labels_of(&board);
     let mut state = vec![(1.0 - SURE) / (NUM_LABELS as f64 - 1.0); FRAME_LEN];
     for square in 0..64 {
-        state[square * NUM_LABELS + code_to_label(board.squares[square]) as usize] = SURE;
+        state[square * NUM_LABELS + labels[square] as usize] = SURE;
     }
     state
 }
@@ -51,7 +54,7 @@ fn run(session: &mut Session, clock: &mut f64, fen: &str, seconds: f64) -> Vec<G
     for _ in 0..(seconds * 4.0) as usize {
         *clock += 250.0;
         session.tick(*clock, 1.0);
-        let step = session.on_read(session.epoch(), &read(fen, None), 1280.0, 720.0).unwrap();
+        let step = session.on_read(session.epoch(), &read(fen, None), 1280.0, 720.0);
         if let Step::Read(events) = step {
             for event in events {
                 if let Event::Update(game) = event {
@@ -78,7 +81,7 @@ fn records_moves_and_times_them_on_the_play_clock() {
     assert_eq!(game.last_move, "e7e5");
     assert_eq!(game.times.len(), 2);
     assert!(game.times[0] >= 2000.0 && game.times[0] < 3000.0, "{:?}", game.times);
-    assert!(session.pgn(&[]).unwrap().contains("1. e4 { [%emt 0:00:02] } e5"));
+    assert!(session.pgn(&[]).contains("1. e4 { [%emt 0:00:02] } e5"));
 }
 
 #[test]
@@ -106,17 +109,17 @@ fn finds_the_board_reading_a_proposed_crop_again() {
     assert_eq!(session.crop(), None);
     // A small board, fitted roughly from the whole frame, proposes a crop
     let epoch = session.epoch();
-    let step = session.on_read(epoch, &read(START_FEN, Some(fit(500.0, 300.0, 200.0, 1.2))), 1280.0, 720.0).unwrap();
+    let step = session.on_read(epoch, &read(START_FEN, Some(fit(500.0, 300.0, 200.0, 1.2))), 1280.0, 720.0);
     let Step::ReadAgain(crop) = step else { panic!("{step:?}") };
     // whose read fits it well: the crop is set, and no move is read from it yet
-    let step = session.on_reread(epoch, &read(START_FEN, Some(fit(500.0, 300.0, 200.0, 0.1))), 1280.0, 720.0).unwrap();
+    let step = session.on_reread(epoch, &read(START_FEN, Some(fit(500.0, 300.0, 200.0, 0.1))), 1280.0, 720.0);
     let Step::Read(events) = step else { panic!("{step:?}") };
     assert!(matches!(events[0], Event::Roi(Some(_))));
-    assert!(matches!(events[1], Event::Orientation(["a8", "h8", "h1", "a1"])));
+    assert_eq!(events[1], Event::Orientation(Orientation::Up));
     assert!(session.crop().unwrap().width > crop.width * 0.5);
     // Looking afresh drops reads made before
     assert_eq!(session.set_roi(None), vec![Event::Roi(None)]);
-    assert_eq!(session.on_read(epoch, &read(START_FEN, None), 1280.0, 720.0).unwrap(), Step::Ignored);
+    assert_eq!(session.on_read(epoch, &read(START_FEN, None), 1280.0, 720.0), Step::Ignored);
 }
 
 #[test]
@@ -125,7 +128,7 @@ fn skips_a_frame_that_is_not_finite() {
     session.start();
     let mut detection = read(START_FEN, None);
     detection.update[5] = f64::NAN;
-    assert_eq!(session.on_read(0, &detection, 1280.0, 720.0).unwrap(), Step::NonFinite);
+    assert_eq!(session.on_read(0, &detection, 1280.0, 720.0), Step::NonFinite);
 }
 
 #[test]
@@ -137,14 +140,14 @@ fn keeps_the_times_of_moves_a_set_game_still_has() {
     run(&mut session, &mut clock, START_FEN, 2.0);
     run(&mut session, &mut clock, AFTER_E4, 3.0);
     run(&mut session, &mut clock, AFTER_E4_E5, 3.0);
-    let times = session.game().times.clone();
+    let times = session.game().times;
     session.set_game(GameChange { moves: "1. e4".to_string(), ..Default::default() }).unwrap();
     assert_eq!(session.game().times, times[..1]);
     session.set_game(GameChange { moves: "1. e4 c5".to_string(), from_opponent: true, ..Default::default() }).unwrap();
     assert!(session.game().from_opponent);
     assert_eq!(session.game().times, times[..1]);
     session.reset(None).unwrap();
-    assert_eq!(session.game(), &Game::new(START_FEN));
+    assert_eq!(session.game(), Game::new(START_FEN));
 }
 
 #[test]
@@ -152,4 +155,22 @@ fn builds_in_play_modes_weights() {
     let weights = PlayWeights::default_weights();
     assert_eq!(weights.tensors.len(), TENSOR_NAMES.len());
     assert_eq!(weights.tensors.iter().map(Vec::len).sum::<usize>(), 5357);
+}
+
+#[test]
+fn plays_the_users_move_then_waits_for_the_opponents() {
+    let options = SessionOptions { play: true, color: Some(Color::White), ..given_roi() };
+    let mut session = Session::new(&options).unwrap();
+    let mut clock = 0.0;
+    session.start();
+    session.tick(clock, 1.0);
+    run(&mut session, &mut clock, START_FEN, 2.0);
+    let games = run(&mut session, &mut clock, AFTER_E4, 3.0);
+    assert_eq!(games.iter().map(|g| g.moves.as_str()).collect::<Vec<_>>(), ["1. e4"]);
+    // Black's move is the online opponent's to send, not the board's to read
+    assert_eq!(run(&mut session, &mut clock, AFTER_E4_E5, 3.0), [] as [Game; 0]);
+    session.set_game(GameChange { moves: "1. e4 e5".to_string(), from_opponent: true, ..Default::default() }).unwrap();
+    let after_nf3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
+    let games = run(&mut session, &mut clock, after_nf3, 3.0);
+    assert_eq!(games.last().map(|g| g.moves.as_str()), Some("1. e4 e5 2. Nf3"));
 }

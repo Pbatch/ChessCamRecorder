@@ -6,17 +6,18 @@
 //! `crop()` of the frame with the model, and passes the read to `on_read`. That may ask for the same frame to be read
 //! again in a region (`Step::ReadAgain`), whose read goes to `on_reread` in its place, with the same epoch.
 
+use crate::START_FEN;
 use crate::autocrop::AutoCrop;
 use crate::bayesian::DEFAULT_BAYESIAN_OPTIONS;
-use crate::beam::{BeamTracker, DEFAULT_BEAM_OPTIONS, TrackedGame, TrackedMove};
+use crate::beam::{BeamTracker, DEFAULT_BEAM_OPTIONS};
 use crate::board::Color;
-use crate::fit::{BoardFit, Roi, board_direction, fit_board, good_fit};
+use crate::fit::{BoardFit, Point, Roi, board_direction, fit_board, good_fit};
 use crate::game::{Game, kept_times, make_pgn, update_times};
-use crate::game_board::make_board;
-use crate::model::{get_orientation, to_direction, to_update};
+use crate::game_board::GameBoard;
+use crate::model::{Orientation, to_direction, to_update};
 use crate::play::{DEFAULT_HOLD, DEFAULT_TAU, PlayOptions, PlayTracker, PlayWeights};
 use crate::position::PositionError;
-use crate::{START_FEN, js};
+use crate::tracker::MoveTracker;
 
 /// One frame's reading
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +25,7 @@ pub struct Detection {
     /// A 64x13 state in square order (a1..h8)
     pub update: Vec<f64>,
     /// The direction of rank 8 in video pixels, if the model gives it
-    pub direction: Option<[f64; 2]>,
+    pub direction: Option<Point>,
     /// The board fitted to the squares' positions, if the model gives them and a board could be fitted
     pub fit: Option<BoardFit>,
 }
@@ -86,8 +87,8 @@ pub enum Event {
     Update(Game),
     /// The region the session cropped to itself changed: None while it looks for the board in the whole frame
     Roi(Option<Roi>),
-    /// The board's corners, clockwise from the region's top left, when the board turns
-    Orientation([&'static str; 4]),
+    /// The board's orientation in the video, when it turns
+    Orientation(Orientation),
 }
 
 /// What became of a read
@@ -103,21 +104,7 @@ pub enum Step {
     Read(Vec<Event>),
 }
 
-enum Tracker {
-    Beam(Box<BeamTracker>),
-    Play(Box<PlayTracker>),
-}
-
-impl Tracker {
-    fn update(&mut self, update: &[f64], now: f64, game: TrackedGame) -> Result<Option<TrackedMove>, PositionError> {
-        match self {
-            Self::Beam(tracker) => tracker.update(update, now, game),
-            Self::Play(tracker) => tracker.update(update, now, game),
-        }
-    }
-}
-
-/// A recorder's game and trackers, fed one read at a time
+/// A recorder's game and tracker, fed one read at a time
 #[expect(clippy::struct_excessive_bools, reason = "three settings from SessionOptions, and whether it is paused")]
 pub struct Session {
     timed: bool,
@@ -125,13 +112,16 @@ pub struct Session {
     color: Option<Color>,
     locates: bool,
     roi: Option<Roi>,
-    game: Game,
-    tracker: Tracker,
+    /// The game, with the times of its moves (if timed) and whether its last move came from the online opponent
+    board: GameBoard,
+    times: Vec<f64>,
+    from_opponent: bool,
+    tracker: Box<dyn MoveTracker>,
     auto_crop: AutoCrop,
     auto_roi: Option<Roi>,
     playing: bool,
-    direction: Option<[f64; 2]>,
-    orientation: Option<[&'static str; 4]>,
+    direction: Option<Point>,
+    orientation: Option<Orientation>,
     /// Counts the times the board was looked for afresh, so a frame read before then is not used after
     epoch: u64,
     /// A clock that stops while paused, in ms. The tracker runs on it, so a pause neither counts as time for its
@@ -149,15 +139,19 @@ impl Session {
     ///
     /// If the start FEN can't be read or isn't a legal position
     pub fn new(options: &SessionOptions) -> Result<Self, PositionError> {
-        make_board("", &options.start)?;
+        let board = GameBoard::new(&options.start)?;
+        let mut tracker = make_tracker(options.play, options.color);
+        tracker.restart(&board);
         Ok(Self {
             timed: options.timed,
             play: options.play,
             color: options.color,
             locates: options.locates,
             roi: options.roi,
-            game: Game::new(&options.start),
-            tracker: make_tracker(options.play, options.color),
+            board,
+            times: Vec::new(),
+            from_opponent: false,
+            tracker,
             auto_crop: AutoCrop::new(),
             auto_roi: None,
             playing: false,
@@ -172,8 +166,26 @@ impl Session {
 
     /// The game so far
     #[must_use]
-    pub const fn game(&self) -> &Game {
-        &self.game
+    pub fn game(&self) -> Game {
+        Game::from_board(&self.board, self.from_opponent, self.times.clone())
+    }
+
+    /// The game's moves
+    #[must_use]
+    pub const fn board(&self) -> &GameBoard {
+        &self.board
+    }
+
+    /// For a timed game, the ms since recording started at each move; otherwise empty
+    #[must_use]
+    pub fn times(&self) -> &[f64] {
+        &self.times
+    }
+
+    /// Whether the game's last move came from outside the board (e.g. an online opponent), not from the camera
+    #[must_use]
+    pub const fn from_opponent(&self) -> bool {
+        self.from_opponent
     }
 
     /// Whether it is reading the board, rather than paused
@@ -202,11 +214,12 @@ impl Session {
     /// rate). Call it often, and before each read.
     pub fn tick(&mut self, now: f64, rate: f64) {
         if self.playing {
-            self.play_clock += (now - self.last_tick.unwrap_or(now)) * js::or(rate, 1.0);
+            let rate = if rate > 0.0 { rate } else { 1.0 };
+            self.play_clock += (now - self.last_tick.unwrap_or(now)) * rate;
             self.last_tick = Some(now);
         } else {
             self.last_tick = None;
-            if self.game.last_move.is_empty() {
+            if self.board.history.is_empty() {
                 self.record_start = self.play_clock;
             }
         }
@@ -229,100 +242,80 @@ impl Session {
     }
 
     /// Takes a read of `crop()` of a `width` x `height` video, made at `epoch`
-    ///
-    /// # Errors
-    ///
-    /// If the game's start FEN can't be read or isn't a legal position, which it always is
-    pub fn on_read(
-        &mut self,
-        epoch: u64,
-        detection: &Detection,
-        width: f64,
-        height: f64,
-    ) -> Result<Step, PositionError> {
+    pub fn on_read(&mut self, epoch: u64, detection: &Detection, width: f64, height: f64) -> Step {
         // While looking for the board, a rough fit of the whole frame proposes a crop to read the frame again in, whose
         // fit decides (see AutoCrop::propose)
         if epoch == self.epoch
             && self.auto()
             && let Some(proposed) = self.auto_crop.propose(detection.fit.as_ref(), width, height)
         {
-            return Ok(Step::ReadAgain(proposed));
+            return Step::ReadAgain(proposed);
         }
         self.take(epoch, detection, width, height)
     }
 
     /// Takes the read `Step::ReadAgain` asked for, in place of the first read
-    ///
-    /// # Errors
-    ///
-    /// If the game's start FEN can't be read or isn't a legal position, which it always is
-    pub fn on_reread(
-        &mut self,
-        epoch: u64,
-        detection: &Detection,
-        width: f64,
-        height: f64,
-    ) -> Result<Step, PositionError> {
+    pub fn on_reread(&mut self, epoch: u64, detection: &Detection, width: f64, height: f64) -> Step {
         self.take(epoch, detection, width, height)
     }
 
-    fn take(&mut self, epoch: u64, detection: &Detection, width: f64, height: f64) -> Result<Step, PositionError> {
+    fn take(&mut self, epoch: u64, detection: &Detection, width: f64, height: f64) -> Step {
         // The board was looked for afresh while the frame was read (e.g. a new video started), so the frame is of the
         // old one
         if epoch != self.epoch {
-            return Ok(Step::Ignored);
+            return Step::Ignored;
         }
-        let auto = self.auto();
         if !detection.update.iter().all(|p| p.is_finite()) {
-            return Ok(Step::NonFinite);
+            return Step::NonFinite;
         }
         if !self.playing {
-            return Ok(Step::Ignored);
+            return Step::Ignored;
         }
         let mut events = Vec::new();
         // Only reads of the board's crop with a good fit are used (see AutoCrop::update)
         let mut use_read = true;
-        if auto {
+        if self.auto() {
             use_read = self.auto_crop.update(detection.fit.as_ref(), width, height, self.play_clock);
             if self.auto_crop.roi != self.auto_roi {
                 self.auto_roi = self.auto_crop.roi;
                 events.push(Event::Roi(self.auto_roi));
             }
         }
+        if let Some(orientation) = self.turn_to(detection) {
+            events.push(Event::Orientation(orientation));
+        }
+        if use_read && let Some(shown) = self.tracker.update(&detection.update, self.play_clock) {
+            // A corrected move is timed from when it was played, which may be a few seconds back
+            let ago: Vec<Option<f64>> = shown.times.iter().map(|t| t.map(|t| self.play_clock - t)).collect();
+            let elapsed = self.timed.then_some(self.play_clock - self.record_start);
+            self.times = update_times(&self.board, &self.times, &shown.board, elapsed, &ago);
+            self.board = shown.board;
+            self.from_opponent = false;
+            events.push(Event::Update(self.game()));
+        }
+        Step::Read(events)
+    }
+
+    /// Follows the board's direction in a read; its orientation, if that changed
+    fn turn_to(&mut self, detection: &Detection) -> Option<Orientation> {
         // The board's own corners give its direction more surely than where the model looked. With a model that finds
         // the board, a frame without a good fit has no direction: where the model looked is noise when no board is in
         // view.
-        let new_direction = if self.locates {
+        let new = if self.locates {
             detection.fit.as_ref().filter(|fit| good_fit(Some(fit))).map(|fit| board_direction(&fit.corners))
         } else {
             detection.direction
         };
-        if let Some(new) = new_direction.filter(|d| d.iter().all(|v| v.is_finite())) {
-            // Smoothed, so a board near 45 degrees does not flicker between orientations. The first frame starts it,
-            // so it does not wait to climb from zero.
-            let direction =
-                self.direction.map_or(new, |old| [0.5 * old[0] + 0.5 * new[0], 0.5 * old[1] + 0.5 * new[1]]);
-            self.direction = Some(direction);
-            let orientation = get_orientation(direction);
-            if self.orientation != Some(orientation) {
-                self.orientation = Some(orientation);
-                events.push(Event::Orientation(orientation));
-            }
-        }
-        if !use_read {
-            return Ok(Step::Read(events));
-        }
-        let elapsed = self.timed.then_some(self.play_clock - self.record_start);
-        let tracked = TrackedGame { start: &self.game.start, moves: &self.game.moves };
-        if let Some(shown) = self.tracker.update(&detection.update, self.play_clock, tracked)? {
-            // A corrected move is timed from when it was played, which may be a few seconds back
-            let ago: Vec<f64> = shown.times.iter().map(|t| t.map_or(f64::NAN, |t| self.play_clock - t)).collect();
-            let moves = shown.board.moves();
-            let times = update_times(&self.game.start, &self.game.moves, &self.game.times, &moves, elapsed, &ago)?;
-            self.game = Game::from_board(&shown.board, false, times);
-            events.push(Event::Update(self.game.clone()));
-        }
-        Ok(Step::Read(events))
+        let new = new.filter(|d| d.iter().all(|v| v.is_finite()))?;
+        // Smoothed, so a board near 45 degrees does not flicker between orientations. The first frame starts it, so it
+        // does not wait to climb from zero.
+        let direction = self.direction.map_or(new, |old| [0.5 * old[0] + 0.5 * new[0], 0.5 * old[1] + 0.5 * new[1]]);
+        self.direction = Some(direction);
+        let orientation = Orientation::of(direction);
+        (self.orientation != Some(orientation)).then(|| {
+            self.orientation = Some(orientation);
+            orientation
+        })
     }
 
     /// Looks for the board afresh, e.g. in a new video, whose board may be elsewhere and turned another way
@@ -345,9 +338,7 @@ impl Session {
     /// The side the user plays in play mode, or None to read whichever side is to move
     pub fn set_color(&mut self, color: Option<Color>) {
         self.color = color;
-        if let Tracker::Play(tracker) = &mut self.tracker {
-            tracker.set_color(color);
-        }
+        self.tracker.set_color(color);
     }
 
     /// Changes the game other than by the board; the tracker starts again from it, with its moves taken as final.
@@ -357,25 +348,23 @@ impl Session {
     ///
     /// If the new start FEN can't be read or isn't a legal position
     pub fn set_game(&mut self, change: GameChange) -> Result<bool, PositionError> {
-        let start = change.start.unwrap_or_else(|| self.game.start.clone());
-        if start == self.game.start
-            && change.moves == self.game.moves
-            && change.from_opponent == self.game.from_opponent
-        {
+        let start = change.start.as_deref().unwrap_or(&self.board.start);
+        let board = GameBoard::from_moves(start, &change.moves)?;
+        let moved = board != self.board;
+        if !moved && change.from_opponent == self.from_opponent {
             return Ok(false);
         }
-        let board = make_board(&change.moves, &start)?;
-        let times = if !self.timed {
-            Vec::new()
-        } else if let Some(times) = change.times {
-            times
-        } else if start == self.game.start {
+        self.times = match change.times {
+            _ if !self.timed => Vec::new(),
+            Some(times) => times,
             // By default, the times of the moves the game still has
-            kept_times(&self.game.start, &self.game.moves, &self.game.times, &board.moves())?
-        } else {
-            Vec::new()
+            None => kept_times(&self.board, &self.times, &board),
         };
-        self.game = Game::from_board(&board, change.from_opponent, times);
+        if moved {
+            self.tracker.restart(&board);
+        }
+        self.board = board;
+        self.from_opponent = change.from_opponent;
         Ok(true)
     }
 
@@ -385,28 +374,28 @@ impl Session {
     ///
     /// If the new start FEN can't be read or isn't a legal position
     pub fn reset(&mut self, start: Option<&str>) -> Result<(), PositionError> {
-        let start = start.unwrap_or(&self.game.start).to_string();
-        make_board("", &start)?;
-        self.game = Game::new(&start);
+        self.board = GameBoard::new(start.unwrap_or(&self.board.start))?;
+        self.times.clear();
+        self.from_opponent = false;
         self.tracker = make_tracker(self.play, self.color);
+        self.tracker.restart(&self.board);
         Ok(())
     }
 
     /// The game so far as PGN, with any extra headers (e.g. White, Black, Event)
-    ///
-    /// # Errors
-    ///
-    /// If the game's start FEN can't be read or isn't a legal position, which it always is
-    pub fn pgn(&self, headers: &[(String, String)]) -> Result<String, PositionError> {
-        make_pgn(&self.game.start, &self.game.moves, &self.game.times, headers)
+    #[must_use]
+    pub fn pgn(&self, headers: &[(String, String)]) -> String {
+        make_pgn(&self.board, &self.times, headers)
     }
 }
 
-fn make_tracker(play: bool, color: Option<Color>) -> Tracker {
+#[expect(clippy::expect_used, reason = "the built-in weights fit the network, as tests/session.rs checks")]
+fn make_tracker(play: bool, color: Option<Color>) -> Box<dyn MoveTracker> {
     if play {
         let options = PlayOptions { color, tau: DEFAULT_TAU, hold: DEFAULT_HOLD };
-        Tracker::Play(Box::new(PlayTracker::new(PlayWeights::default_weights(), options)))
+        let tracker = PlayTracker::new(&PlayWeights::default_weights(), options).expect("the built-in weights fit");
+        Box::new(tracker)
     } else {
-        Tracker::Beam(Box::new(BeamTracker::new(DEFAULT_BAYESIAN_OPTIONS, DEFAULT_BEAM_OPTIONS)))
+        Box::new(BeamTracker::new(DEFAULT_BAYESIAN_OPTIONS, DEFAULT_BEAM_OPTIONS))
     }
 }

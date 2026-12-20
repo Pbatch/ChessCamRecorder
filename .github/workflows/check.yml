@@ -24,4 +24,6 @@ jobs:
         with:
           tool: wasm-bindgen@0.2.130
       - run: npm ci
+      # The demo imports the package through its own link to it (file:../..), which the lint resolves
+      - run: npm ci --prefix examples/demo
       - run: npm run check

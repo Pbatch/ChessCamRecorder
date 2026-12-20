@@ -40,6 +40,8 @@ jobs:
           tool: wasm-bindgen@0.2.130
       # Builds too, as prepare runs on install
       - run: npm ci
+      # The demo imports the package through its own link to it (file:../..), which the lint resolves
+      - run: npm ci --prefix examples/demo
       # prepublishOnly runs the tests, type check and lint first. Verbose, as npm only logs why it turned down the
       # workflow's OIDC token at that level, and then publishes without a login, failing with a bare 404.
       - run: npm publish --loglevel verbose
